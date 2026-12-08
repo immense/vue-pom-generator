@@ -83,15 +83,15 @@ describe("component analysis cache", () => {
     const warn = vi.fn();
     fs.mkdirSync(path.dirname(cachePath), { recursive: true })
 
-    fs.writeFileSync(cachePath, v8.serialize({ version: 999, projectRoot, wrapperFingerprint: EMPTY_FINGERPRINT, entries: [] }))
+    fs.writeFileSync(cachePath, v8.serialize({ version: 999, projectRoot, fingerprint: EMPTY_FINGERPRINT, entries: [] }))
     expect(loadComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, warn)).toBeNull()
     expect(fs.existsSync(cachePath)).toBe(false)
 
     const otherProjectRoot = path.join(projectRoot, "other-project")
     fs.writeFileSync(cachePath, v8.serialize({
-      version: 2,
+      version: 3,
       projectRoot: otherProjectRoot,
-      wrapperFingerprint: EMPTY_FINGERPRINT,
+      fingerprint: EMPTY_FINGERPRINT,
       entries: [],
     }))
     expect(loadComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, warn)).toBeNull()
@@ -99,7 +99,7 @@ describe("component analysis cache", () => {
     expect(warn).toHaveBeenCalledTimes(2)
   })
 
-  it("discards a cache whose wrapper fingerprint changed", () => {
+  it("discards a cache whose fingerprint changed", () => {
     const projectRoot = createProjectRoot();
     const cachePath = getComponentAnalysisCachePath(projectRoot);
     const filePath = path.join(projectRoot, "src/views/Page.vue");
@@ -137,5 +137,17 @@ describe("component analysis cache", () => {
 
     expect(warn).toHaveBeenCalledTimes(1)
     expect(fs.readdirSync(path.dirname(cachePath))).toEqual([path.basename(cachePath)])
+  })
+
+  it("reports a failed cache removal instead of throwing", () => {
+    const projectRoot = createProjectRoot();
+    const cachePath = getComponentAnalysisCachePath(projectRoot);
+    const warn = vi.fn();
+    // A non-empty directory cannot be removed without `recursive`, and reading it fails.
+    fs.mkdirSync(cachePath, { recursive: true })
+    fs.writeFileSync(path.join(cachePath, "keep.txt"), "kept", "utf8")
+
+    expect(loadComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, warn)).toBeNull()
+    expect(warn.mock.calls.map(call => String(call[0])).join("\n")).toContain("Could not remove the component analysis cache file")
   })
 })

@@ -307,6 +307,18 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         return parts.sort().join("|");
       };
 
+      // The cached dependencies were produced with the transform options below, so a
+      // change to any of them must discard the cache even when no file was edited.
+      const computeAnalysisOptionsFingerprint = () => JSON.stringify({
+        testIdAttribute,
+        existingIdBehavior,
+        nameCollisionBehavior,
+        missingSemanticNameBehavior,
+        skipTestIdGenerationInsideComponents,
+        optionKeyAttribute,
+        nativeWrappers,
+      });
+
       // Build a complete snapshot once, then incrementally update on each changed .vue.
       let snapshotHierarchy = new Map<string, IComponentDependencies>();
       let snapshotVuePathMap = new Map<string, string>();
@@ -447,9 +459,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
         const totalVueFiles = files.length;
         const cachePath = getComponentAnalysisCachePath(projectRootRef.current);
-        const wrapperFingerprint = computeWrapperFingerprint(sourceRoots);
+        const cacheFingerprint = `${computeWrapperFingerprint(sourceRoots)}|options=${computeAnalysisOptionsFingerprint()}`;
         const warnCache = (message: string) => loggerRef.current.warn(message);
-        const cached = loadComponentAnalysisCache(cachePath, projectRootRef.current, wrapperFingerprint, warnCache);
+        const cached = loadComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, warnCache);
         // Any added, removed or edited file invalidates the whole snapshot: a change to a
         // wrapper changes the methods generated for the components that use it.
         const cacheIsCurrent = !!cached
@@ -487,7 +499,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
               });
             }
           }
-          saveComponentAnalysisCache(cachePath, projectRootRef.current, wrapperFingerprint, nextCache, warnCache);
+          saveComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, nextCache, warnCache);
         }
 
         snapshotHierarchy = nextHierarchy;

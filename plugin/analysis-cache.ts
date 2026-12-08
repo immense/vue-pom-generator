@@ -22,11 +22,11 @@ interface CacheFile {
   version: number;
   projectRoot: string;
   /** Signature of the wrapper files that live outside the scanned source dirs. */
-  wrapperFingerprint: string;
+  fingerprint: string;
   entries: Array<[string, CachedComponentAnalysis]>;
 }
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const cacheDirectoryName = "vue-pom-generator";
 const cacheFileName = `component-analysis-v${CACHE_VERSION}.bin`;
 
@@ -34,8 +34,18 @@ export function getComponentAnalysisCachePath(projectRoot: string): string {
   return path.join(projectRoot, "node_modules", ".cache", cacheDirectoryName, cacheFileName);
 }
 
+function removeFile(filePath: string, warn: (message: string) => void): void {
+  try {
+    fs.rmSync(filePath, { force: true });
+  }
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    warn(`[vue-pom-generator] Could not remove the component analysis cache file at ${filePath}: ${message}`);
+  }
+}
+
 function discardCache(cachePath: string, warn: (message: string) => void, reason: string): null {
-  fs.rmSync(cachePath, { force: true });
+  removeFile(cachePath, warn);
   warn(`[vue-pom-generator] Discarded the component analysis cache at ${cachePath} because ${reason}.`);
   return null;
 }
@@ -48,7 +58,7 @@ function discardCache(cachePath: string, warn: (message: string) => void, reason
 export function loadComponentAnalysisCache(
   cachePath: string,
   projectRoot: string,
-  wrapperFingerprint: string,
+  fingerprint: string,
   warn: (message: string) => void,
 ): Map<string, CachedComponentAnalysis> | null {
   if (!fs.existsSync(cachePath)) {
@@ -71,8 +81,8 @@ export function loadComponentAnalysisCache(
   if (path.resolve(parsed.projectRoot) !== path.resolve(projectRoot)) {
     return discardCache(cachePath, warn, "it was written for a different project root");
   }
-  if (parsed.wrapperFingerprint !== wrapperFingerprint) {
-    return discardCache(cachePath, warn, "a wrapper outside the scanned source directories changed");
+  if (parsed.fingerprint !== fingerprint) {
+    return discardCache(cachePath, warn, "the files or generator options that shape the analysis changed");
   }
 
   const entries = new Map<string, CachedComponentAnalysis>();
@@ -92,7 +102,7 @@ export function loadComponentAnalysisCache(
 export function saveComponentAnalysisCache(
   cachePath: string,
   projectRoot: string,
-  wrapperFingerprint: string,
+  fingerprint: string,
   entries: Map<string, CachedComponentAnalysis>,
   warn: (message: string) => void,
 ): void {
@@ -102,7 +112,7 @@ export function saveComponentAnalysisCache(
     const payload: CacheFile = {
       version: CACHE_VERSION,
       projectRoot: path.resolve(projectRoot),
-      wrapperFingerprint,
+      fingerprint,
       entries: [...entries.entries()],
     };
     fs.writeFileSync(temporaryPath, v8.serialize(payload));
@@ -113,6 +123,6 @@ export function saveComponentAnalysisCache(
     warn(`[vue-pom-generator] Could not write the component analysis cache to ${cachePath}: ${message}`);
   }
   finally {
-    fs.rmSync(temporaryPath, { force: true });
+    removeFile(temporaryPath, warn);
   }
 }
