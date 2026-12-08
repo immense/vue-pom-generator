@@ -582,6 +582,7 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
     basePageClassPath: basePageClassPathOverride,
     loggerRef,
     annotatorRuntime: resolvedAnnotatorRuntimeOptions,
+    awaitInitialGeneration: options.dev?.awaitInitialGeneration ?? false,
   });
 
   if (isNuxt) {
