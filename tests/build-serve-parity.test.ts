@@ -42,6 +42,9 @@ interface DevServerStub {
     };
   };
   restart: ReturnType<typeof vi.fn>;
+  ws: {
+    send: ReturnType<typeof vi.fn>;
+  };
 }
 
 function createDevServerStub(): DevServerStub {
@@ -56,6 +59,9 @@ function createDevServerStub(): DevServerStub {
       },
     },
     restart: vi.fn(),
+    ws: {
+      send: vi.fn(),
+    },
   };
 }
 
@@ -131,6 +137,8 @@ function makeDevPlugin(
       ...generationOverrides,
     }),
     getResolvedRouterEntry: () => undefined,
+    // These tests assert that startup failures reject the hook.
+    awaitInitialGeneration: true,
     loggerRef: {
       current: {
         info() {},

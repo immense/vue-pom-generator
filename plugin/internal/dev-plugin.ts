@@ -47,6 +47,9 @@ interface DevProcessorOptions {
   getResolvedRouterEntry: () => string | undefined;
 
   loggerRef: { current: VuePomGeneratorLogger };
+
+  /** Block `configureServer` until the initial scan and generation finish. */
+  awaitInitialGeneration?: boolean;
 }
 
 export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOption {
@@ -67,6 +70,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
     generation,
     getResolvedRouterEntry,
     loggerRef,
+    awaitInitialGeneration = false,
   } = options;
   const {
     outDir,
@@ -438,7 +442,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         return { componentName, ms: performance.now() - started, compiled: true };
       };
 
-      const fullRebuildSnapshotFromFilesystem = (logLabel: string) => {
+      const fullRebuildSnapshotFromFilesystem = async (logLabel: string) => {
         const t0 = performance.now();
         // Directory contents drive wrapper path resolution; a fresh scan cannot trust per-file lookups.
         resetWrapperContractCaches();
@@ -487,7 +491,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         }
         else {
           const nextCache = new Map<string, CachedComponentAnalysis>();
-          for (const file of files) {
+          for (const [index, file] of files.entries()) {
             const res = compileVueFileIntoSnapshot(file.filePath, nextHierarchy, nextVuePathMap);
             if (res.compiled)
               compiledCount++;
@@ -499,6 +503,12 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
                 size: file.size,
                 dependencies,
               });
+            }
+            // Let the event loop run so the server can start listening and answer requests
+            // while the scan continues. Compiling one file is fast; yielding every so often
+            // keeps startup responsive without adding meaningful overhead.
+            if ((index + 1) % 25 === 0) {
+              await new Promise(resolve => setImmediate(resolve));
             }
           }
           saveComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, nextCache, warnCache);
@@ -555,7 +565,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       const initialBuildPromise = (async () => {
         const t0 = performance.now();
         await routerInitPromise;
-        fullRebuildSnapshotFromFilesystem("startup");
+        await fullRebuildSnapshotFromFilesystem("startup");
         await generateAggregatedFromSnapshot("startup");
         const t1 = performance.now();
         logInfo(`startup total: ${formatMs(t1 - t0)}`);
@@ -770,7 +780,32 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         // The initial snapshot build/generate is started immediately above.
       }, 250);
 
-      await initialBuildPromise;
+        const reportInitialGeneration = () => {
+          server.ws.send({
+            type: "custom",
+            event: "vue-pom-generator:ready",
+            data: { components: snapshotHierarchy.size },
+          });
+        };
+
+        // Router introspection starts a nested Vite server, which cannot run once this
+        // server is listening (its module transport collides with this one). Await it, then
+        // let the scan and generation continue in the background by default.
+        await routerInitPromise;
+
+        if (awaitInitialGeneration) {
+          await initialBuildPromise;
+          reportInitialGeneration();
+          return;
+        }
+
+        // Default: let Vite finish starting so the app can load while generation runs.
+        void initialBuildPromise
+          .then(reportInitialGeneration)
+          .catch((error) => {
+            const message = error instanceof Error ? error.message : String(error);
+            logGenerationError("startup", message);
+          });
     },
   } satisfies PluginOption;
 }

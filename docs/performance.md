@@ -60,8 +60,10 @@ Then start the dev server as usual. The log then contains these lines:
 - `generate(startup): components=N in <ms>`
 - `startup total: <ms>`
 
-Vite's own `ready in` line includes everything above, because the dev plugin
-awaits the initial scan before `configureServer` returns.
+Vite's own `ready in` line includes route introspection and, when
+`dev.awaitInitialGeneration` is set, the initial scan and generation. By
+default the scan and generation run in the background, so `ready in` no longer
+waits for them; the `startup total` line then appears after the server starts.
 
 ## Current work
 

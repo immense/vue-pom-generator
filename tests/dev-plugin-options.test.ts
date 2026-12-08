@@ -55,6 +55,9 @@ interface DevServerStub {
       warn: ReturnType<typeof vi.fn>;
     };
   };
+  ws: {
+    send: ReturnType<typeof vi.fn>;
+  };
 }
 
 const mocks = vi.hoisted(() => ({
@@ -90,6 +93,9 @@ function createDevServerStub(): DevServerStub {
         info: vi.fn(),
         warn: vi.fn(),
       },
+    },
+    ws: {
+      send: vi.fn(),
     },
   };
 
@@ -308,6 +314,7 @@ describe("dev processor option plumbing", () => {
           routerAwarePoms: false,
         }),
         getResolvedRouterEntry: () => undefined,
+        awaitInitialGeneration: true,
         loggerRef: {
           current: {
             info() {},
