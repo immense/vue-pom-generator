@@ -131,7 +131,13 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
       // Router introspection (dev-server): mirror the buildStart behavior.
       let routeMetaByComponent: Record<string, RouteMeta> | undefined;
-      let routeMetaStale = false;
+      // Counts invalidations so an invalidation that arrives while introspection is
+      // running is not erased by the result of that introspection.
+      let routeMetaVersion = 0;
+      let appliedRouteMetaVersion = 0;
+      const markRouteMetaStale = () => {
+        routeMetaVersion++;
+      };
 
       const introspectRouter = async (): Promise<RouterIntrospectionResult | null> => {
         if (!routerAwarePoms) {
@@ -194,12 +200,13 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       // SSR server. Route definitions only change with non-SFC modules (or, in Nuxt,
       // with page files), so a save of a component does not invalidate it.
       const ensureRouteMeta = async () => {
-        if (!routeMetaStale)
+        if (appliedRouteMetaVersion === routeMetaVersion)
           return;
-        // Only clear the flag once introspection succeeds, so a failed attempt is
-        // retried on the next generation instead of leaving stale route metadata.
+        // Record the version being read: if an invalidation arrives while the router
+        // files are being introspected, the mismatch keeps the next generation stale.
+        const versionBeingApplied = routeMetaVersion;
         applyRouterResult(await introspectRouter());
-        routeMetaStale = false;
+        appliedRouteMetaVersion = versionBeingApplied;
       };
 
       const logInfo = (message: string) => loggerRef.current.info(message);
@@ -611,7 +618,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           !changedAbsPosix.includes("/node_modules/")
           && routeDefinitionExtensions.has(changedExtension)
         ) {
-          routeMetaStale = true;
+          markRouteMetaStale();
         }
       });
 
@@ -630,7 +637,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           resetWrapperContractCaches();
           // Nuxt routes are derived from page files, so a new page changes them.
           if (routerType === "nuxt")
-            routeMetaStale = true;
+            markRouteMetaStale();
           pendingChangedVueFiles.add(p);
           scheduleAggregatedRegen();
         })();
@@ -649,7 +656,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           await initialBuildPromise;
           resetWrapperContractCaches();
           if (routerType === "nuxt")
-            routeMetaStale = true;
+            markRouteMetaStale();
           const absolutePath = path.resolve(p);
           const componentName = getComponentNameForFile(absolutePath);
           filePathToComponentName.delete(absolutePath);
