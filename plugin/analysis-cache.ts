@@ -90,7 +90,21 @@ export function loadComponentAnalysisCache(
     if (!Array.isArray(entry) || entry.length !== 2) {
       return discardCache(cachePath, warn, "one of its entries is malformed");
     }
-    entries.set(entry[0], entry[1]);
+
+    const [filePath, analysis] = entry;
+    if (
+      typeof filePath !== "string"
+      || !analysis
+      || typeof analysis.componentName !== "string"
+      || typeof analysis.mtimeMs !== "number"
+      || typeof analysis.size !== "number"
+      || !analysis.dependencies
+      || typeof analysis.dependencies.filePath !== "string"
+    ) {
+      return discardCache(cachePath, warn, "one of its entries is malformed");
+    }
+
+    entries.set(filePath, analysis);
   }
   return entries;
 }
