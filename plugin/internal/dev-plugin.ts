@@ -583,6 +583,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         () => null,
         (error) => {
           logGenerationFailure("startup", error instanceof Error ? error : String(error));
+          loggerRef.current.warn(
+            "[vue-pom-generator] Saving a component will not regenerate the POM files until the dev server restarts, because the first generation failed.",
+          );
           return error instanceof Error ? error : new Error(String(error));
         },
       );
@@ -592,8 +595,11 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         const startupFailure = await initialBuildSettled;
         if (startupFailure) {
           // The in-memory snapshot may be incomplete, so regenerating now could write
-          // fewer POM members than the project has. Wait for a restart after the fix.
+          // fewer POM members than the project has. Queue entries are dropped because
+          // they cannot be applied until the server restarts.
           logDebug(`skipped(${reason}): startup generation failed earlier`);
+          pendingChangedVueFiles.clear();
+          pendingDeletedComponents.clear();
           return null;
         }
         await ensureRouteMeta();
