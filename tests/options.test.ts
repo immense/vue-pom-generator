@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NodeTransform } from "@vue/compiler-core";
 import { createVuePomGeneratorPlugins, defineNuxtPomGeneratorConfig, defineVuePomGeneratorConfig, vuePomGenerator } from "../index";
 
 vi.mock("../plugin/nuxt-discovery", () => ({
@@ -51,6 +52,20 @@ describe("createVuePomGeneratorPlugins options", () => {
         };
       }>;
     }) => void | Promise<void>;
+  }
+
+  interface StubVuePlugin {
+    name: string;
+    api: {
+      options: {
+        template: {
+          compilerOptions: {
+            nodeTransforms?: object[];
+            expressionPlugins?: string[];
+          };
+        };
+      };
+    };
   }
 
   const runConfigResolved = async (
@@ -158,6 +173,63 @@ describe("createVuePomGeneratorPlugins options", () => {
     expect(compilerOptions?.nodeTransforms?.length).toBeGreaterThan(0);
     expect(compilerOptions?.expressionPlugins).toContain("typescript");
     expect(compilerOptions?.prefixIdentifiers).toBe(true);
+  });
+
+  it("fills metadata from the patched vite:vue plugin in serve without the collector", async () => {
+    await withTempProject({
+      "src/views/HomeView.vue": [
+        "<template>",
+        "  <section>",
+        "    <button @click=\"save\">Save</button>",
+        "  </section>",
+        "</template>",
+      ].join("\n"),
+    }, async (projectRoot) => {
+      const plugins = createVuePomGeneratorPlugins({
+        vuePluginOwnership: "external",
+        generation: { outDir: "./generated" },
+      });
+
+      const collector = plugins.find((plugin) => {
+        return typeof plugin === "object" && !!plugin && "name" in plugin
+          && plugin.name === "vue-pom-generator-metadata-collector";
+      }) as { apply?: string } | undefined;
+
+      // The collector is build-only, so serve relies on the patched runtime transform.
+      expect(collector?.apply).toBe("build");
+
+      const viteVuePlugin: StubVuePlugin = {
+        name: "vite:vue",
+        api: {
+          options: {
+            template: { compilerOptions: { expressionPlugins: ["typescript"] } },
+          },
+        },
+      };
+
+      await runConfigResolved(plugins, projectRoot, [viteVuePlugin]);
+
+      const patchedNodeTransforms = (viteVuePlugin.api.options.template.compilerOptions.nodeTransforms ?? []) as NodeTransform[];
+
+      expect(patchedNodeTransforms).toHaveLength(1);
+
+      const { parse, compileTemplate } = await import("@vue/compiler-sfc");
+      const filename = path.posix.join(projectRoot.split(path.sep).join("/"), "src/views/HomeView.vue");
+      const source = fs.readFileSync(path.join(projectRoot, "src", "views", "HomeView.vue"), "utf8");
+      const { descriptor } = parse(source, { filename });
+      const compiled = compileTemplate({
+        id: filename,
+        filename,
+        source: descriptor.template?.content ?? "",
+        compilerOptions: {
+          prefixIdentifiers: true,
+          nodeTransforms: patchedNodeTransforms,
+        },
+      });
+
+      expect(compiled.errors).toHaveLength(0);
+      expect(compiled.code).toMatch(/data-testid":\s*"[^"]+"/);
+    });
   });
 
   it("fails fast when vuePluginOwnership is external but no resolved vite:vue plugin exists", async () => {
