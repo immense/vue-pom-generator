@@ -18,6 +18,12 @@ import type { IComponentDependencies, NativeWrappersMap, RouterIntrospectionResu
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
 import { invalidateWrapperContractForFile, resetWrapperContractCaches } from "../../wrapper-contract";
 import type { VuePomGeneratorLogger } from "../logger";
+import type { CachedComponentAnalysis } from "../analysis-cache";
+import {
+  getComponentAnalysisCachePath,
+  loadComponentAnalysisCache,
+  saveComponentAnalysisCache,
+} from "../analysis-cache";
 import { isPathWithinDir, resolveComponentNameFromPath, toPosixSlashes } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 import { resolveExistingIdBehavior } from "../vue-plugin";
@@ -274,6 +280,47 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         return out;
       };
 
+      // Wrapper SFCs outside the scanned source dirs still decide which methods a
+      // component generates, so their state is part of the analysis cache key.
+      const computeWrapperFingerprint = (sourceRoots: string[]): string => {
+        const parts: string[] = [];
+        const wrapperRoots = Array.from(new Set(
+          getWrapperSearchRoots().map(root => path.resolve(resolveProjectPath(root))),
+        )).sort();
+
+        for (const root of wrapperRoots) {
+          if (!fs.existsSync(root))
+            continue;
+
+          for (const filePath of walkFilesRecursive(root)) {
+            if (sourceRoots.some(sourceRoot => isPathWithinDir(filePath, sourceRoot)))
+              continue;
+
+            const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+            if (!stat?.isFile())
+              continue;
+
+            parts.push(`${path.relative(projectRootRef.current, filePath)}:${stat.mtimeMs}:${stat.size}`);
+          }
+        }
+
+        return parts.sort().join("|");
+      };
+
+      // The cached dependencies were produced with the transform options below, so a
+      // change to any of them must discard the cache even when no file was edited.
+      const computeAnalysisOptionsFingerprint = () => JSON.stringify({
+        viewsDir: getViewsDirAbs(),
+        sourceDirs: getSourceDirs(),
+        testIdAttribute,
+        existingIdBehavior,
+        nameCollisionBehavior,
+        missingSemanticNameBehavior,
+        skipTestIdGenerationInsideComponents,
+        optionKeyAttribute,
+        nativeWrappers,
+      });
+
       // Build a complete snapshot once, then incrementally update on each changed .vue.
       let snapshotHierarchy = new Map<string, IComponentDependencies>();
       let snapshotVuePathMap = new Map<string, string>();
@@ -399,21 +446,62 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         const nextVuePathMap = new Map<string, string>();
         filePathToComponentName.clear();
 
-        let totalVueFiles = 0;
-        let compiledCount = 0;
-
-        for (const absDir of getSourceDirRoots()) {
+        const sourceRoots = getSourceDirRoots();
+        const files: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
+        for (const absDir of sourceRoots) {
           if (!fs.existsSync(absDir))
             continue;
 
-          const vueFiles = walkFilesRecursive(absDir);
-          totalVueFiles += vueFiles.length;
+          for (const filePath of walkFilesRecursive(absDir)) {
+            const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+            if (stat?.isFile())
+              files.push({ filePath, mtimeMs: stat.mtimeMs, size: stat.size });
+          }
+        }
 
-          for (const file of vueFiles) {
-            const res = compileVueFileIntoSnapshot(file, nextHierarchy, nextVuePathMap);
+        const totalVueFiles = files.length;
+        const cachePath = getComponentAnalysisCachePath(projectRootRef.current);
+        const cacheFingerprint = `${computeWrapperFingerprint(sourceRoots)}|options=${computeAnalysisOptionsFingerprint()}`;
+        const warnCache = (message: string) => loggerRef.current.warn(message);
+        const cached = loadComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, warnCache);
+        // Any added, removed or edited file invalidates the whole snapshot: a change to a
+        // wrapper changes the methods generated for the components that use it.
+        const cacheIsCurrent = !!cached
+          && cached.size === files.length
+          && files.every(file => {
+            const entry = cached.get(file.filePath);
+            return !!entry
+              && entry.mtimeMs === file.mtimeMs
+              && entry.size === file.size
+              && path.resolve(entry.dependencies.filePath) === path.resolve(file.filePath);
+          });
+
+        let compiledCount = 0;
+        if (cacheIsCurrent && cached) {
+          for (const file of files) {
+            const entry = cached.get(file.filePath)!;
+            filePathToComponentName.set(path.resolve(file.filePath), entry.componentName);
+            nextHierarchy.set(entry.componentName, entry.dependencies);
+            nextVuePathMap.set(entry.componentName, entry.dependencies.filePath);
+          }
+        }
+        else {
+          const nextCache = new Map<string, CachedComponentAnalysis>();
+          for (const file of files) {
+            const res = compileVueFileIntoSnapshot(file.filePath, nextHierarchy, nextVuePathMap);
             if (res.compiled)
               compiledCount++;
+            const dependencies = nextHierarchy.get(res.componentName);
+            if (dependencies) {
+              nextCache.set(file.filePath, {
+                componentName: res.componentName,
+                mtimeMs: file.mtimeMs,
+                size: file.size,
+                dependencies,
+              });
+            }
           }
+          saveComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, nextCache, warnCache);
         }
 
         snapshotHierarchy = nextHierarchy;
@@ -421,7 +509,8 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
         const t1 = performance.now();
         logInfo(`scan(${logLabel}): found ${totalVueFiles} .vue files in ${getSourceDirs().join(", ")}`);
-        logInfo(`compile(${logLabel}): ${compiledCount}/${totalVueFiles} files in ${formatMs(t1 - t0)} (components=${snapshotHierarchy.size})`);
+        const cacheState = cacheIsCurrent ? " (cache hit)" : "";
+        logInfo(`compile(${logLabel}): ${compiledCount}/${totalVueFiles} files in ${formatMs(t1 - t0)} (components=${snapshotHierarchy.size})${cacheState}`);
       };
 
       const generateAggregatedFromSnapshot = async (logLabel: string) => {

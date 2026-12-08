@@ -740,4 +740,137 @@ describe("dev processor option plumbing", () => {
       fs.rmSync(projectRoot, { recursive: true, force: true });
     }
   });
+
+  it("reuses the analysis cache only while the generator options match", async () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-generator-dev-cache-options-"));
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, "src", "views"), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, "src", "views", "MyPage.vue"),
+        "<template><button>Save</button></template>",
+        "utf8",
+      );
+
+      const compilePhaseMessage = async (testIdAttribute: string) => {
+        const infos: string[] = [];
+        const plugin = createDevProcessorPlugin({
+          elementMetadata: new Map(),
+          nativeWrappers: {},
+          optionKeyAttribute: {},
+          skipTestIdGenerationInsideComponents: [],
+          getPageDirs: () => ["src/views"],
+          getComponentDirs: () => ["src/components"],
+          getLayoutDirs: () => ["src/layouts"],
+          getViewsDir: () => "src/views",
+          getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
+          getWrapperSearchRoots: () => [],
+          projectRootRef: { current: projectRoot },
+          normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
+          basePageClassPath: path.join(projectRoot, "base-page.ts"),
+          generation: resolveGenerationSupportOptions({
+            customPomAttachments: [],
+            nameCollisionBehavior: "error",
+            testIdAttribute,
+            routerAwarePoms: false,
+          }),
+          getResolvedRouterEntry: () => undefined,
+          loggerRef: {
+            current: {
+              info: (message: string) => infos.push(message),
+              debug() {},
+              warn() {},
+            },
+          },
+        });
+
+        const configureServer = (plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> }).configureServer;
+        if (!configureServer) {
+          throw new Error("Expected configureServer to exist");
+        }
+        await configureServer(createDevServerStub());
+
+        return infos.find(message => message.includes("compile(startup)")) ?? "";
+      };
+
+      expect(await compilePhaseMessage("data-testid")).not.toContain("cache hit");
+      expect(await compilePhaseMessage("data-testid")).toContain("cache hit");
+      // The cached dependencies were built for the old attribute, so they are discarded.
+      expect(await compilePhaseMessage("data-qa")).not.toContain("cache hit");
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("discards the analysis cache when a wrapper outside the source dirs changes", async () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-generator-dev-shared-wrapper-"));
+    const wrapperDir = path.join(projectRoot, "shared-wrappers");
+    const wrapperPath = path.join(wrapperDir, "ImmyButton.vue");
+
+    try {
+      fs.mkdirSync(wrapperDir, { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, "src", "views"), { recursive: true });
+      fs.writeFileSync(wrapperPath, "<template><button><slot /></button></template>", "utf8");
+      fs.writeFileSync(
+        path.join(projectRoot, "src", "views", "MyPage.vue"),
+        "<template><button>Save</button></template>",
+        "utf8",
+      );
+
+      const compilePhaseMessage = async () => {
+        const infos: string[] = [];
+        const plugin = createDevProcessorPlugin({
+          elementMetadata: new Map(),
+          nativeWrappers: {},
+          optionKeyAttribute: {},
+          skipTestIdGenerationInsideComponents: [],
+          getPageDirs: () => ["src/views"],
+          getComponentDirs: () => ["src/components"],
+          getLayoutDirs: () => ["src/layouts"],
+          getViewsDir: () => "src/views",
+          getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
+          getWrapperSearchRoots: () => [wrapperDir],
+          projectRootRef: { current: projectRoot },
+          normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
+          basePageClassPath: path.join(projectRoot, "base-page.ts"),
+          generation: resolveGenerationSupportOptions({
+            customPomAttachments: [],
+            nameCollisionBehavior: "error",
+            testIdAttribute: "data-testid",
+            routerAwarePoms: false,
+          }),
+          getResolvedRouterEntry: () => undefined,
+          loggerRef: {
+            current: {
+              info: (message: string) => infos.push(message),
+              debug() {},
+              warn() {},
+            },
+          },
+        });
+
+        const configureServer = (plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> }).configureServer;
+        if (!configureServer) {
+          throw new Error("Expected configureServer to exist");
+        }
+        await configureServer(createDevServerStub());
+
+        return infos.find(message => message.includes("compile(startup)")) ?? "";
+      };
+
+      expect(await compilePhaseMessage()).not.toContain("cache hit");
+      expect(await compilePhaseMessage()).toContain("cache hit");
+
+      // The wrapper shapes generated methods, so touching it must invalidate the cache.
+      fs.writeFileSync(wrapperPath, "<template><a href=\"/somewhere\"><slot /></a></template>", "utf8");
+      const later = new Date(Date.now() + 5_000);
+      fs.utimesSync(wrapperPath, later, later);
+
+      expect(await compilePhaseMessage()).not.toContain("cache hit");
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
 });
