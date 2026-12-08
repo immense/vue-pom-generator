@@ -21,10 +21,12 @@ export interface CachedComponentAnalysis {
 interface CacheFile {
   version: number;
   projectRoot: string;
+  /** Signature of the wrapper files that live outside the scanned source dirs. */
+  wrapperFingerprint: string;
   entries: Array<[string, CachedComponentAnalysis]>;
 }
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const cacheDirectoryName = "vue-pom-generator";
 const cacheFileName = `component-analysis-v${CACHE_VERSION}.bin`;
 
@@ -32,44 +34,85 @@ export function getComponentAnalysisCachePath(projectRoot: string): string {
   return path.join(projectRoot, "node_modules", ".cache", cacheDirectoryName, cacheFileName);
 }
 
-/** Returns null when no cache exists yet; a cache written by another version is discarded. */
-export function loadComponentAnalysisCache(cachePath: string, projectRoot: string): Map<string, CachedComponentAnalysis> | null {
+function discardCache(cachePath: string, warn: (message: string) => void, reason: string): null {
+  fs.rmSync(cachePath, { force: true });
+  warn(`[vue-pom-generator] Discarded the component analysis cache at ${cachePath} because ${reason}.`);
+  return null;
+}
+
+/**
+ * Returns null when the cache cannot be used: no file yet, a file written by another
+ * version or project, a wrapper outside the scanned source dirs that changed since the
+ * snapshot, or a file that cannot be read at all. The caller then compiles every SFC.
+ */
+export function loadComponentAnalysisCache(
+  cachePath: string,
+  projectRoot: string,
+  wrapperFingerprint: string,
+  warn: (message: string) => void,
+): Map<string, CachedComponentAnalysis> | null {
   if (!fs.existsSync(cachePath)) {
     return null;
   }
 
-  const parsed = v8.deserialize(fs.readFileSync(cachePath)) as Partial<CacheFile> | null;
+  let parsed: Partial<CacheFile> | null;
+  try {
+    parsed = v8.deserialize(fs.readFileSync(cachePath)) as Partial<CacheFile> | null;
+  }
+  catch (error) {
+    // A truncated or foreign file is not worth failing startup over; the scan rebuilds it.
+    const message = error instanceof Error ? error.message : String(error);
+    return discardCache(cachePath, warn, `it could not be read (${message})`);
+  }
+
   if (!parsed || parsed.version !== CACHE_VERSION || typeof parsed.projectRoot !== "string" || !Array.isArray(parsed.entries)) {
-    fs.rmSync(cachePath, { force: true });
-    return null;
+    return discardCache(cachePath, warn, "its format is not recognised");
   }
   if (path.resolve(parsed.projectRoot) !== path.resolve(projectRoot)) {
-    fs.rmSync(cachePath, { force: true });
-    return null;
+    return discardCache(cachePath, warn, "it was written for a different project root");
+  }
+  if (parsed.wrapperFingerprint !== wrapperFingerprint) {
+    return discardCache(cachePath, warn, "a wrapper outside the scanned source directories changed");
   }
 
   const entries = new Map<string, CachedComponentAnalysis>();
   for (const entry of parsed.entries) {
     if (!Array.isArray(entry) || entry.length !== 2) {
-      throw new Error(`[vue-pom-generator] Invalid component analysis cache entry in ${cachePath}.`);
+      return discardCache(cachePath, warn, "one of its entries is malformed");
     }
     entries.set(entry[0], entry[1]);
   }
   return entries;
 }
 
+/**
+ * Writes the snapshot for the next start. A failure is reported but not thrown: the
+ * analysis that produced these entries already succeeded.
+ */
 export function saveComponentAnalysisCache(
   cachePath: string,
   projectRoot: string,
+  wrapperFingerprint: string,
   entries: Map<string, CachedComponentAnalysis>,
+  warn: (message: string) => void,
 ): void {
-  fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-  const payload: CacheFile = {
-    version: CACHE_VERSION,
-    projectRoot: path.resolve(projectRoot),
-    entries: [...entries.entries()],
-  };
   const temporaryPath = `${cachePath}.${process.pid}.tmp`;
-  fs.writeFileSync(temporaryPath, v8.serialize(payload));
-  fs.renameSync(temporaryPath, cachePath);
+  try {
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    const payload: CacheFile = {
+      version: CACHE_VERSION,
+      projectRoot: path.resolve(projectRoot),
+      wrapperFingerprint,
+      entries: [...entries.entries()],
+    };
+    fs.writeFileSync(temporaryPath, v8.serialize(payload));
+    fs.renameSync(temporaryPath, cachePath);
+  }
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    warn(`[vue-pom-generator] Could not write the component analysis cache to ${cachePath}: ${message}`);
+  }
+  finally {
+    fs.rmSync(temporaryPath, { force: true });
+  }
 }

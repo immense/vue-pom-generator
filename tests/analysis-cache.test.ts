@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import v8 from "node:v8";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { IComponentDependencies } from "../utils";
 import {
@@ -13,6 +13,8 @@ import {
   loadComponentAnalysisCache,
   saveComponentAnalysisCache,
 } from "../plugin/analysis-cache";
+
+const EMPTY_FINGERPRINT = "";
 
 function createDependencies(filePath: string): IComponentDependencies {
   return {
@@ -43,20 +45,21 @@ function createEntry(filePath: string): CachedComponentAnalysis {
   };
 }
 
-function createCachePath(): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-analysis-cache-"));
-  return getComponentAnalysisCachePath(root);
+function createProjectRoot(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-analysis-cache-"));
 }
 
 describe("component analysis cache", () => {
   it("round-trips sets, maps and nested data", () => {
-    const cachePath = createCachePath();
-    const projectRoot = path.dirname(path.dirname(path.dirname(path.dirname(cachePath))));
+    const projectRoot = createProjectRoot();
+    const cachePath = getComponentAnalysisCachePath(projectRoot);
     const filePath = path.join(projectRoot, "src/views/Page.vue");
+    const warn = vi.fn();
 
-    saveComponentAnalysisCache(cachePath, projectRoot, new Map([[filePath, createEntry(filePath)]]));
-    const loaded = loadComponentAnalysisCache(cachePath, projectRoot);
+    saveComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, new Map([[filePath, createEntry(filePath)]]), warn);
+    const loaded = loadComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, warn);
 
+    expect(warn).not.toHaveBeenCalled();
     expect(loaded?.size).toBe(1);
     const entry = loaded!.get(filePath)!;
     expect(entry.componentName).toBe("Page");
@@ -66,21 +69,73 @@ describe("component analysis cache", () => {
   })
 
   it("returns null when no cache file exists", () => {
-    const cachePath = createCachePath();
-    expect(loadComponentAnalysisCache(cachePath, path.dirname(cachePath))).toBeNull()
+    const projectRoot = createProjectRoot();
+    const cachePath = getComponentAnalysisCachePath(projectRoot);
+    const warn = vi.fn();
+
+    expect(loadComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, warn)).toBeNull()
+    expect(warn).not.toHaveBeenCalled();
   })
 
   it("discards a cache written for another project or version", () => {
-    const cachePath = createCachePath();
+    const projectRoot = createProjectRoot();
+    const cachePath = getComponentAnalysisCachePath(projectRoot);
+    const warn = vi.fn();
     fs.mkdirSync(path.dirname(cachePath), { recursive: true })
 
-    fs.writeFileSync(cachePath, v8.serialize({ version: 999, projectRoot: "/other", entries: [] }))
-    expect(loadComponentAnalysisCache(cachePath, "/other")).toBeNull()
+    fs.writeFileSync(cachePath, v8.serialize({ version: 999, projectRoot, wrapperFingerprint: EMPTY_FINGERPRINT, entries: [] }))
+    expect(loadComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, warn)).toBeNull()
     expect(fs.existsSync(cachePath)).toBe(false)
 
-    const projectRoot = "/project"
-    fs.writeFileSync(cachePath, v8.serialize({ version: 1, projectRoot: "/project", entries: [] }))
-    expect(loadComponentAnalysisCache(cachePath, path.join(projectRoot, "nested"))).toBeNull()
+    const otherProjectRoot = path.join(projectRoot, "other-project")
+    fs.writeFileSync(cachePath, v8.serialize({
+      version: 2,
+      projectRoot: otherProjectRoot,
+      wrapperFingerprint: EMPTY_FINGERPRINT,
+      entries: [],
+    }))
+    expect(loadComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, warn)).toBeNull()
     expect(fs.existsSync(cachePath)).toBe(false)
+    expect(warn).toHaveBeenCalledTimes(2)
+  })
+
+  it("discards a cache whose wrapper fingerprint changed", () => {
+    const projectRoot = createProjectRoot();
+    const cachePath = getComponentAnalysisCachePath(projectRoot);
+    const filePath = path.join(projectRoot, "src/views/Page.vue");
+    const warn = vi.fn();
+
+    saveComponentAnalysisCache(cachePath, projectRoot, "shared/Button.vue:1:2", new Map([[filePath, createEntry(filePath)]]), warn)
+    expect(loadComponentAnalysisCache(cachePath, projectRoot, "shared/Button.vue:3:2", warn)).toBeNull()
+    expect(fs.existsSync(cachePath)).toBe(false)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it("discards an unreadable cache file instead of throwing", () => {
+    const projectRoot = createProjectRoot();
+    const cachePath = getComponentAnalysisCachePath(projectRoot);
+    const warn = vi.fn();
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true })
+    fs.writeFileSync(cachePath, "not a v8 snapshot")
+
+    expect(loadComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, warn)).toBeNull()
+    expect(fs.existsSync(cachePath)).toBe(false)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports a write failure without throwing and leaves no temporary file", () => {
+    const projectRoot = createProjectRoot();
+    const cachePath = getComponentAnalysisCachePath(projectRoot);
+    const filePath = path.join(projectRoot, "src/views/Page.vue");
+    const warn = vi.fn();
+    // A directory where the cache file belongs makes the final rename fail.
+    fs.mkdirSync(cachePath, { recursive: true })
+
+    expect(() => {
+      saveComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, new Map([[filePath, createEntry(filePath)]]), warn)
+    }).not.toThrow()
+
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(fs.readdirSync(path.dirname(cachePath))).toEqual([path.basename(cachePath)])
   })
 })

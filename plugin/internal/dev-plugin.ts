@@ -274,6 +274,33 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         return out;
       };
 
+      // Wrapper SFCs outside the scanned source dirs still decide which methods a
+      // component generates, so their state is part of the analysis cache key.
+      const computeWrapperFingerprint = (sourceRoots: string[]): string => {
+        const parts: string[] = [];
+        const wrapperRoots = Array.from(new Set(
+          getWrapperSearchRoots().map(root => path.resolve(resolveProjectPath(root))),
+        )).sort();
+
+        for (const root of wrapperRoots) {
+          if (!fs.existsSync(root))
+            continue;
+
+          for (const filePath of walkFilesRecursive(root)) {
+            if (sourceRoots.some(sourceRoot => isPathWithinDir(filePath, sourceRoot)))
+              continue;
+
+            const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+            if (!stat?.isFile())
+              continue;
+
+            parts.push(`${path.relative(projectRootRef.current, filePath)}:${stat.mtimeMs}:${stat.size}`);
+          }
+        }
+
+        return parts.sort().join("|");
+      };
+
       // Build a complete snapshot once, then incrementally update on each changed .vue.
       let snapshotHierarchy = new Map<string, IComponentDependencies>();
       let snapshotVuePathMap = new Map<string, string>();
@@ -399,8 +426,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         const nextVuePathMap = new Map<string, string>();
         filePathToComponentName.clear();
 
+        const sourceRoots = getSourceDirRoots();
         const files: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
-        for (const absDir of getSourceDirRoots()) {
+        for (const absDir of sourceRoots) {
           if (!fs.existsSync(absDir))
             continue;
 
@@ -413,7 +441,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
         const totalVueFiles = files.length;
         const cachePath = getComponentAnalysisCachePath(projectRootRef.current);
-        const cached = loadComponentAnalysisCache(cachePath, projectRootRef.current);
+        const wrapperFingerprint = computeWrapperFingerprint(sourceRoots);
+        const warnCache = (message: string) => loggerRef.current.warn(message);
+        const cached = loadComponentAnalysisCache(cachePath, projectRootRef.current, wrapperFingerprint, warnCache);
         // Any added, removed or edited file invalidates the whole snapshot: a change to a
         // wrapper changes the methods generated for the components that use it.
         const cacheIsCurrent = !!cached
@@ -451,7 +481,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
               });
             }
           }
-          saveComponentAnalysisCache(cachePath, projectRootRef.current, nextCache);
+          saveComponentAnalysisCache(cachePath, projectRootRef.current, wrapperFingerprint, nextCache, warnCache);
         }
 
         snapshotHierarchy = nextHierarchy;
