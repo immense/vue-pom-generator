@@ -315,6 +315,47 @@ describe('wrapper contract caching', () => {
     expect(resolveWrapperContractForTag(options())?.role).toBe('link')
   })
 
+  it('drops a parent contract when a nested wrapper changes', () => {
+    resetWrapperContractCaches()
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vue-pom-wrapper-cache-'))
+    const childPath = writeComponent(root, 'ChildControl', `
+      <template>
+        <a v-bind="$attrs" href="/somewhere"><slot /></a>
+      </template>
+      <script setup>
+      defineOptions({ inheritAttrs: false })
+      </script>
+    `)
+    const parentPath = writeComponent(root, 'ParentAction', `
+      <template>
+        <ChildControl v-bind="$attrs"><slot /></ChildControl>
+      </template>
+      <script setup>
+      defineOptions({ inheritAttrs: false })
+      </script>
+    `)
+    const options = () => ({
+      tag: 'ParentAction',
+      vueFilesPathMap: new Map([['ParentAction', parentPath], ['ChildControl', childPath]]),
+      wrapperSearchRoots: [path.join(root, 'src', 'components')],
+      testIdAttribute: 'data-testid',
+    })
+
+    expect(resolveWrapperContractForTag(options())?.role).toBe('link')
+
+    fs.writeFileSync(childPath, `
+      <template>
+        <button v-bind="$attrs"><slot /></button>
+      </template>
+      <script setup>
+      defineOptions({ inheritAttrs: false })
+      </script>
+    `)
+    invalidateWrapperContractForFile(childPath)
+
+    expect(resolveWrapperContractForTag(options())?.role).toBe('button')
+  })
+
   it('drops cached contracts on reset and on invalidating one file', () => {
     resetWrapperContractCaches()
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vue-pom-wrapper-cache-'))

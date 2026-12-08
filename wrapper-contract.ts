@@ -100,6 +100,11 @@ interface CachedWrapperContract {
   mtimeMs: number;
   size: number;
   contract: WrapperContract;
+  /**
+   * Every other wrapper this contract depends on, transitively. A wrapper's role can
+   * come from a nested wrapper, so changing that nested file must drop this entry too.
+   */
+  nestedFilePaths: Set<string>;
 }
 
 // Analysis parses a wrapper SFC and its nested wrappers. A transform instance only
@@ -194,7 +199,11 @@ function wrapperContractCacheKey(filePath: string, testIdAttribute: string): str
   return `${filePath}\0${testIdAttribute}`;
 }
 
-function readCachedWrapperContract(filePath: string, testIdAttribute: string, stat: fs.Stats): WrapperContract | undefined {
+function readCachedWrapperContract(
+  filePath: string,
+  testIdAttribute: string,
+  stat: fs.Stats,
+): CachedWrapperContract | undefined {
   const key = wrapperContractCacheKey(filePath, testIdAttribute);
   const cached = wrapperContractsByFilePath.get(key);
   if (!cached) {
@@ -204,7 +213,7 @@ function readCachedWrapperContract(filePath: string, testIdAttribute: string, st
     wrapperContractsByFilePath.delete(key);
     return undefined;
   }
-  return cached.contract;
+  return cached;
 }
 
 function writeCachedWrapperContract(
@@ -212,22 +221,27 @@ function writeCachedWrapperContract(
   testIdAttribute: string,
   stat: fs.Stats,
   contract: WrapperContract,
+  nestedFilePaths: Set<string>,
 ): void {
   wrapperContractsByFilePath.set(wrapperContractCacheKey(filePath, testIdAttribute), {
     mtimeMs: stat.mtimeMs,
     size: stat.size,
     contract,
+    nestedFilePaths,
   });
 }
 
 /**
- * Drop one file's contract after it changed on disk. Adding, removing, or renaming files
- * also invalidates path lookups, so structural changes use `resetWrapperContractCaches`.
+ * Drop the contracts derived from one file: its own entry plus every cached contract
+ * that resolved it as a nested wrapper, because that contract's roles may have come
+ * from this file. Adding, removing, or renaming files also invalidates path lookups,
+ * so structural changes use `resetWrapperContractCaches`.
  */
 export function invalidateWrapperContractForFile(filePath: string): void {
-  const prefix = `${path.normalize(filePath)}\0`;
-  for (const key of wrapperContractsByFilePath.keys()) {
-    if (key.startsWith(prefix)) {
+  const target = path.normalize(filePath);
+  const prefix = `${target}\0`;
+  for (const [key, entry] of wrapperContractsByFilePath) {
+    if (key.startsWith(prefix) || entry.nestedFilePaths.has(target)) {
       wrapperContractsByFilePath.delete(key);
     }
   }
@@ -1036,7 +1050,9 @@ export function resolveWrapperContractForTag(options: ResolveWrapperContractForT
   const normalizedSearchRoots = getNormalizedWrapperSearchRoots(options.wrapperSearchRoots ?? []);
   const resolving = new Set<string>();
 
-  const resolveTag = (tag: string): WrapperContract | null => {
+  // `nestedFilePaths` collects every wrapper this resolution depended on, transitively,
+  // so a later change to one of them can drop the passengers that baked it in.
+  const resolveTag = (tag: string, nestedFilePaths?: Set<string>): WrapperContract | null => {
     const first = tag.charCodeAt(0);
     if (!isAsciiUppercaseLetterCode(first) && !tag.includes("-")) {
       return null;
@@ -1046,6 +1062,7 @@ export function resolveWrapperContractForTag(options: ResolveWrapperContractForT
       return null;
     }
     const normalizedPath = path.normalize(filePath);
+    nestedFilePaths?.add(normalizedPath);
     if (resolving.has(normalizedPath)) {
       return null;
     }
@@ -1053,20 +1070,33 @@ export function resolveWrapperContractForTag(options: ResolveWrapperContractForT
     const stat = fs.statSync(normalizedPath);
     const cached = readCachedWrapperContract(normalizedPath, options.testIdAttribute, stat);
     if (cached !== undefined) {
-      return cached;
+      for (const nestedPath of cached.nestedFilePaths) {
+        nestedFilePaths?.add(nestedPath);
+      }
+      return cached.contract;
     }
 
     const source = fs.readFileSync(normalizedPath, "utf8");
 
     resolving.add(normalizedPath);
     try {
+      const contractNestedFilePaths = new Set<string>();
       const contract = analyzeWrapperContractFromSfc({
         filePath: normalizedPath,
         source,
         testIdAttribute: options.testIdAttribute,
-        resolveNestedContract: resolveTag,
+        resolveNestedContract: (nestedTag: string) => resolveTag(nestedTag, contractNestedFilePaths),
       });
-      writeCachedWrapperContract(normalizedPath, options.testIdAttribute, stat, contract);
+      writeCachedWrapperContract(
+        normalizedPath,
+        options.testIdAttribute,
+        stat,
+        contract,
+        contractNestedFilePaths,
+      );
+      for (const nestedPath of contractNestedFilePaths) {
+        nestedFilePaths?.add(nestedPath);
+      }
       return contract;
     }
     finally {
