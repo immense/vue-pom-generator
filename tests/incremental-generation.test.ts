@@ -188,4 +188,31 @@ describe("incremental POM rendering", () => {
     expect(read("page-object-models.g.ts")).toContain("clickSubmit(");
     await expectSameAsFreshGeneration();
   });
+
+  it("writes the component graph from route entries the caller already introspected", async () => {
+    component("Editor", '<div><button @click="save">Save</button></div>');
+    component("EditorPage", "<Editor />", true);
+
+    await generateFiles(hierarchy, paths, basePage, {
+      ...options,
+      componentGraph: true,
+      vueRouterFluentChaining: true,
+      routeMetaEntries: [{
+        componentName: "EditorPage",
+        name: "EditorPage",
+        path: "/editor",
+        pathTemplate: "/editor",
+        params: [],
+        query: [],
+        componentFiles: [paths.get("EditorPage")!],
+      }],
+    });
+
+    const graph = JSON.parse(fs.readFileSync(path.join(root, "playwright", "component-graph.json"), "utf8")) as {
+      routes: Array<{ path: string; components: string[] }>;
+    };
+    expect(graph.routes).toEqual([
+      { path: "/editor", name: "EditorPage", components: ["src/views/EditorPage.vue"] },
+    ]);
+  });
 });

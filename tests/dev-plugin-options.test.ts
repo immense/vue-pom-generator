@@ -622,6 +622,11 @@ describe("dev processor option plumbing", () => {
         expect.objectContaining({ pathTemplate: "/my-page" }),
       ]);
       expect(mocks.parseRouterFileFromCwd).toHaveBeenCalledTimes(1);
+      // The graph needs the files each route renders, so the single pass collects them.
+      expect(mocks.parseRouterFileFromCwd).toHaveBeenCalledWith(
+        routerEntry,
+        expect.objectContaining({ collectComponentFiles: true }),
+      );
     }
     finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });

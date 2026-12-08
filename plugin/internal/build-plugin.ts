@@ -216,7 +216,10 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
       let result: RouterIntrospectionResult;
 
       if (routerType === "nuxt") {
-        result = await introspectNuxtPages(projectRootRef.current, { pageDirs: getPageDirsAbs() });
+        result = await introspectNuxtPages(projectRootRef.current, {
+          pageDirs: getPageDirsAbs(),
+          collectComponentFiles: componentGraph,
+        });
       }
       else {
         const resolvedRouterEntry = getResolvedRouterEntry();
@@ -224,6 +227,9 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
           throw new Error("[vue-pom-generator] router.entry is required when router introspection is enabled.");
         result = await parseRouterFileFromCwd(resolvedRouterEntry, {
           moduleShims: routerModuleShims,
+          // The component graph needs the files each route renders, so ask for them now
+          // instead of introspecting a second time during generation.
+          collectComponentFiles: componentGraph,
           componentNaming: {
             projectRoot: projectRootRef.current,
             viewsDirAbs: getViewsDirAbs(),
