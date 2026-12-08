@@ -304,6 +304,8 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       // The cached dependencies were produced with the transform options below, so a
       // change to any of them must discard the cache even when no file was edited.
       const computeAnalysisOptionsFingerprint = () => JSON.stringify({
+        viewsDir: getViewsDirAbs(),
+        sourceDirs: getSourceDirs(),
         testIdAttribute,
         existingIdBehavior,
         nameCollisionBehavior,

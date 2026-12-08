@@ -139,6 +139,23 @@ describe("component analysis cache", () => {
     expect(fs.readdirSync(path.dirname(cachePath))).toEqual([path.basename(cachePath)])
   })
 
+  it("discards a cache whose entry values are malformed", () => {
+    const projectRoot = createProjectRoot();
+    const cachePath = getComponentAnalysisCachePath(projectRoot);
+    const warn = vi.fn();
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true })
+    fs.writeFileSync(cachePath, v8.serialize({
+      version: 3,
+      projectRoot,
+      fingerprint: EMPTY_FINGERPRINT,
+      entries: [[path.join(projectRoot, "src/views/Page.vue"), null]],
+    }))
+
+    expect(loadComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, warn)).toBeNull()
+    expect(fs.existsSync(cachePath)).toBe(false)
+    expect(warn.mock.calls.map(call => String(call[0])).join("\n")).toContain("one of its entries is malformed")
+  })
+
   it("reports a failed cache removal instead of throwing", () => {
     const projectRoot = createProjectRoot();
     const cachePath = getComponentAnalysisCachePath(projectRoot);
