@@ -182,16 +182,11 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
       const formatMs = (ms: number) => `${ms.toFixed(1)}ms`;
 
-      const extractTemplateFromSfc = (source: string, filename?: string): string => {
-        const { descriptor } = parseSfc(source, {
-          filename: filename ?? "anonymous.vue",
-        });
-        return descriptor.template?.content ?? "";
-      };
-
-      const getScriptInfo = (source: string, filename: string): { bindings?: BindingMetadata; isScriptSetup: boolean } => {
+      const getScriptInfo = (
+        descriptor: ReturnType<typeof parseSfc>["descriptor"],
+        filename: string,
+      ): { bindings?: BindingMetadata; isScriptSetup: boolean } => {
         try {
-          const { descriptor } = parseSfc(source, { filename });
           if (!descriptor.script && !descriptor.scriptSetup)
             return { bindings: undefined, isScriptSetup: false };
           const scriptBlock = compileScript(descriptor, { id: toPosixSlashes(filename) });
@@ -284,7 +279,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           return { componentName, ms: performance.now() - started, compiled: false };
         }
 
-        const template = extractTemplateFromSfc(sfc, absolutePath);
+        // One parse per file: the template and the script bindings both come from it.
+        const { descriptor } = parseSfc(sfc, { filename: absolutePath });
+        const template = descriptor.template?.content ?? "";
         if (!template.trim()) {
           targetVuePathMap.set(componentName, absolutePath);
           targetHierarchy.set(componentName, createEmptyComponentDependencies(absolutePath));
@@ -297,7 +294,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         // For <script setup> components, the Vue plugin compiles templates
         // in inline mode, which keeps identifiers as-is instead of adding
         // a $setup. prefix. We mirror that here.
-        const { bindings: bindingMetadata, isScriptSetup } = getScriptInfo(sfc, absolutePath);
+        const { bindings: bindingMetadata, isScriptSetup } = getScriptInfo(descriptor, absolutePath);
 
         const provisionalHierarchy = new Map<string, IComponentDependencies>();
         const provisionalKeyRegistry = new Map<string, string>();
