@@ -3,10 +3,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   analyzeWrapperContractFromSfc,
+  invalidateWrapperContractForFile,
+  resetWrapperContractCaches,
   resolveWrapperContractForTag,
 } from '../wrapper-contract'
 
@@ -238,5 +240,100 @@ describe('wrapper contract analysis', () => {
     expect(contract.role).toBeNull()
     expect(contract.forwardedTestIdTargetOffsets.size).toBe(2)
     expect(contract.targetRoles).toEqual(['link', 'button'])
+  })
+})
+
+describe('wrapper contract caching', () => {
+  const wrapperSource = `
+    <template>
+      <button v-bind="$attrs"><slot /></button>
+    </template>
+    <script setup>
+    defineOptions({ inheritAttrs: false })
+    </script>
+  `
+
+  /** Count reads of wrapper sources without relying on module mocking. */
+  function countWrapperReads(run: () => void): number {
+    const readSpy = vi.spyOn(fs, 'readFileSync')
+    try {
+      run()
+      return readSpy.mock.calls
+        .filter(([file]) => typeof file === 'string' && file.endsWith('.vue'))
+        .length
+    }
+    finally {
+      readSpy.mockRestore()
+    }
+  }
+
+  it('re-reads an unchanged wrapper only once across resolutions', () => {
+    resetWrapperContractCaches()
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vue-pom-wrapper-cache-'))
+    const filePath = writeComponent(root, 'ImmyButton', wrapperSource)
+    const options = () => ({
+      tag: 'ImmyButton',
+      vueFilesPathMap: new Map([['ImmyButton', filePath]]),
+      wrapperSearchRoots: [path.join(root, 'src', 'components')],
+      testIdAttribute: 'data-testid',
+    })
+
+    let firstRole: string | null = null
+    let secondRole: string | null = null
+    const reads = countWrapperReads(() => {
+      firstRole = resolveWrapperContractForTag(options())?.role ?? null
+      secondRole = resolveWrapperContractForTag(options())?.role ?? null
+    })
+
+    expect(firstRole).toBe('button')
+    expect(secondRole).toBe('button')
+    expect(reads).toBe(1)
+  })
+
+  it('re-analyzes a wrapper whose source changed', () => {
+    resetWrapperContractCaches()
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vue-pom-wrapper-cache-'))
+    const filePath = writeComponent(root, 'ImmyButton', wrapperSource)
+    const options = () => ({
+      tag: 'ImmyButton',
+      vueFilesPathMap: new Map([['ImmyButton', filePath]]),
+      wrapperSearchRoots: [path.join(root, 'src', 'components')],
+      testIdAttribute: 'data-testid',
+    })
+
+    expect(resolveWrapperContractForTag(options())?.role).toBe('button')
+
+    fs.writeFileSync(filePath, `
+      <template>
+        <a v-bind="$attrs" href="/somewhere"><slot /></a>
+      </template>
+      <script setup>
+      defineOptions({ inheritAttrs: false })
+      </script>
+    `)
+
+    expect(resolveWrapperContractForTag(options())?.role).toBe('link')
+  })
+
+  it('drops cached contracts on reset and on invalidating one file', () => {
+    resetWrapperContractCaches()
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vue-pom-wrapper-cache-'))
+    const filePath = writeComponent(root, 'ImmyButton', wrapperSource)
+    const options = () => ({
+      tag: 'ImmyButton',
+      vueFilesPathMap: new Map([['ImmyButton', filePath]]),
+      wrapperSearchRoots: [path.join(root, 'src', 'components')],
+      testIdAttribute: 'data-testid',
+    })
+
+    const reads = countWrapperReads(() => {
+      resolveWrapperContractForTag(options())
+      invalidateWrapperContractForFile(filePath)
+      resolveWrapperContractForTag(options())
+      resetWrapperContractCaches()
+      resolveWrapperContractForTag(options())
+    })
+
+    expect(reads).toBe(3)
   })
 })

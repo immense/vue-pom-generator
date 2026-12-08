@@ -15,6 +15,7 @@ import { createTestIdTransform } from "../../transform";
 import { TypeScriptRenderCache } from "../../typescript-codegen";
 import type { IComponentDependencies, NativeWrappersMap, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
+import { invalidateWrapperContractForFile, resetWrapperContractCaches } from "../../wrapper-contract";
 import type { VuePomGeneratorLogger } from "../logger";
 import { isPathWithinDir, resolveComponentNameFromPath, toPosixSlashes } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
@@ -347,6 +348,8 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
       const fullRebuildSnapshotFromFilesystem = (logLabel: string) => {
         const t0 = performance.now();
+        // Directory contents drive wrapper path resolution; a fresh scan cannot trust per-file lookups.
+        resetWrapperContractCaches();
         const nextHierarchy = new Map<string, IComponentDependencies>();
         const nextVuePathMap = new Map<string, string>();
         filePathToComponentName.clear();
@@ -489,6 +492,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       ]);
 
       scheduleVueFileRegenLocal = (filePath: string, source: "hmr" | "fs") => {
+        // A wrapper contract is derived from the SFC source, so a changed file must not
+        // serve a cached contract to the next compilation or generation pass.
+        invalidateWrapperContractForFile(filePath);
         pendingChangedVueFiles.add(filePath);
         logDebug(`queued(${source}): files=${pendingChangedVueFiles.size} deleted=${pendingDeletedComponents.size}`);
         scheduleAggregatedRegen();
@@ -581,6 +587,8 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
         void (async () => {
           await initialBuildPromise;
+          // A new file can satisfy a lookup that previously resolved to nothing.
+          resetWrapperContractCaches();
           pendingChangedVueFiles.add(p);
           scheduleAggregatedRegen();
         })();
@@ -597,6 +605,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
         void (async () => {
           await initialBuildPromise;
+          resetWrapperContractCaches();
           const absolutePath = path.resolve(p);
           const componentName = getComponentNameForFile(absolutePath);
           filePathToComponentName.delete(absolutePath);
