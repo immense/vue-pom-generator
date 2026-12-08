@@ -196,8 +196,10 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       const ensureRouteMeta = async () => {
         if (!routeMetaStale)
           return;
-        routeMetaStale = false;
+        // Only clear the flag once introspection succeeds, so a failed attempt is
+        // retried on the next generation instead of leaving stale route metadata.
         applyRouterResult(await introspectRouter());
+        routeMetaStale = false;
       };
 
       const logInfo = (message: string) => loggerRef.current.info(message);

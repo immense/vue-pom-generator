@@ -32,7 +32,13 @@ type GenerateFilesCall = [
   Map<string, IComponentDependencies>,
   Map<string, string>,
   string,
-  { pageDirs?: string[]; componentDirs?: string[]; layoutDirs?: string[]; typescriptOutputStructure?: PlaywrightOutputStructure },
+  {
+    pageDirs?: string[];
+    componentDirs?: string[];
+    layoutDirs?: string[];
+    typescriptOutputStructure?: PlaywrightOutputStructure;
+    routeMetaByComponent?: Record<string, { template: string }>;
+  },
 ];
 
 interface DevServerStub {
@@ -41,20 +47,34 @@ interface DevServerStub {
     on: ReturnType<typeof vi.fn>;
   };
   restart: ReturnType<typeof vi.fn>;
+  config: {
+    logger: {
+      error: ReturnType<typeof vi.fn>;
+      info: ReturnType<typeof vi.fn>;
+      warn: ReturnType<typeof vi.fn>;
+    };
+  };
 }
 
 const mocks = vi.hoisted(() => ({
   createTestIdTransform: vi.fn((..._args: CreateTestIdTransformCall) => () => {}),
   generateFiles: vi.fn(async (..._args: GenerateFilesCall) => undefined),
+  parseRouterFileFromCwd: vi.fn(),
 }));
 
 vi.mock("../transform", () => ({
   createTestIdTransform: mocks.createTestIdTransform,
 }));
 
-vi.mock("../class-generation", () => ({
-  generateFiles: mocks.generateFiles,
+vi.mock("../router-introspection", () => ({
+  parseRouterFileFromCwd: mocks.parseRouterFileFromCwd,
+  introspectNuxtPages: vi.fn(),
 }));
+
+vi.mock("../class-generation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../class-generation")>();
+  return { ...actual, generateFiles: mocks.generateFiles };
+});
 
 function createDevServerStub(): DevServerStub {
   const server = {
@@ -63,6 +83,13 @@ function createDevServerStub(): DevServerStub {
       on: vi.fn(),
     },
     restart: vi.fn(),
+    config: {
+      logger: {
+        error: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+      },
+    },
   };
 
   return server;
@@ -84,6 +111,7 @@ describe("dev processor option plumbing", () => {
     mocks.createTestIdTransform.mockImplementation((..._args: CreateTestIdTransformCall) => () => {});
     mocks.generateFiles.mockReset();
     mocks.generateFiles.mockImplementation(async (..._args: GenerateFilesCall) => undefined);
+    mocks.parseRouterFileFromCwd.mockReset();
   });
 
   it("passes collision and route context options into snapshot generation", async () => {
@@ -296,6 +324,215 @@ describe("dev processor option plumbing", () => {
 
       await expect(configureServer(createDevServerStub())).rejects.toThrow("POM member-name collision");
       expect(mocks.generateFiles).not.toHaveBeenCalled();
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("reuses route metadata across SFC saves and refreshes it after a router edit", async () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-generator-dev-route-meta-"));
+    const pagePath = path.join(projectRoot, "src", "views", "MyPage.vue");
+    const routerEntry = path.join(projectRoot, "src", "router", "index.ts");
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, "src", "views"), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, "src", "router"), { recursive: true });
+      fs.writeFileSync(pagePath, "<template><button>Save</button></template>", "utf8");
+      fs.writeFileSync(routerEntry, "export const routes = []", "utf8");
+
+      const buildIntrospection = (pathTemplate: string) => ({
+        routeNameMap: new Map([["MyPage", "MyPage"]]),
+        routePathMap: new Map([[pathTemplate, "MyPage"]]),
+        routeMetaEntries: [{
+          componentName: "MyPage",
+          name: "MyPage",
+          path: pathTemplate,
+          pathTemplate,
+          params: [],
+          query: [],
+        }],
+      });
+
+      mocks.parseRouterFileFromCwd
+        .mockResolvedValueOnce(buildIntrospection("/first"))
+        .mockResolvedValueOnce(buildIntrospection("/second"));
+
+      const plugin = createDevProcessorPlugin({
+        elementMetadata: new Map(),
+        nativeWrappers: {},
+        optionKeyAttribute: {},
+        skipTestIdGenerationInsideComponents: [],
+        getPageDirs: () => ["src/views"],
+        getComponentDirs: () => ["src/components"],
+        getLayoutDirs: () => ["src/layouts"],
+        getViewsDir: () => "src/views",
+        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
+        getWrapperSearchRoots: () => [],
+        projectRootRef: { current: projectRoot },
+        normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
+        basePageClassPath: path.join(projectRoot, "base-page.ts"),
+        generation: resolveGenerationSupportOptions({
+          customPomAttachments: [],
+          nameCollisionBehavior: "error",
+          testIdAttribute: "data-testid",
+          routerAwarePoms: true,
+          routerType: "vue-router",
+          routerEntry: "src/router/index.ts",
+        }),
+        getResolvedRouterEntry: () => routerEntry,
+        loggerRef: {
+          current: {
+            info() {},
+            debug() {},
+            warn() {},
+          },
+        },
+      });
+
+      const devPlugin = plugin as {
+        configureServer?: (server: DevServerStub) => void | Promise<void>;
+        handleHotUpdate?: (ctx: { file: string }) => void;
+      };
+      const configureServer = devPlugin.configureServer;
+      const handleHotUpdate = devPlugin.handleHotUpdate;
+      if (!configureServer || !handleHotUpdate) {
+        throw new Error("Expected configureServer and handleHotUpdate to exist");
+      }
+
+      const server = createDevServerStub();
+      await configureServer(server);
+      await waitForCallCount(() => mocks.generateFiles.mock.calls.length >= 1);
+
+      const startupRouteMeta = mocks.generateFiles.mock.calls[0]?.[3].routeMetaByComponent;
+      expect(startupRouteMeta?.MyPage?.template).toBe("/first");
+      expect(mocks.parseRouterFileFromCwd).toHaveBeenCalledTimes(1);
+
+      // A component save must not introspect the router again.
+      handleHotUpdate({ file: pagePath });
+      await waitForCallCount(() => mocks.generateFiles.mock.calls.length >= 2);
+
+      expect(mocks.generateFiles.mock.calls[1]?.[3].routeMetaByComponent).toBe(startupRouteMeta);
+      expect(mocks.parseRouterFileFromCwd).toHaveBeenCalledTimes(1);
+
+      // A router module change marks the cached route metadata stale.
+      const changeHandler = server.watcher.on.mock.calls.find(call => call[0] === "change")?.[1] as
+        | ((changedPath: string) => void)
+        | undefined;
+      if (!changeHandler) {
+        throw new Error("Expected a watcher change handler");
+      }
+      changeHandler(routerEntry);
+
+      handleHotUpdate({ file: pagePath });
+      await waitForCallCount(() => mocks.generateFiles.mock.calls.length >= 3);
+
+      const refreshedRouteMeta = mocks.generateFiles.mock.calls[2]?.[3].routeMetaByComponent;
+      expect(mocks.parseRouterFileFromCwd).toHaveBeenCalledTimes(2);
+      expect(refreshedRouteMeta).not.toBe(startupRouteMeta);
+      expect(refreshedRouteMeta?.MyPage?.template).toBe("/second");
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("retries router introspection after a failed attempt", async () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-generator-dev-route-fail-"));
+    const pagePath = path.join(projectRoot, "src", "views", "MyPage.vue");
+    const routerEntry = path.join(projectRoot, "src", "router", "index.ts");
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, "src", "views"), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, "src", "router"), { recursive: true });
+      fs.writeFileSync(pagePath, "<template><button>Save</button></template>", "utf8");
+      fs.writeFileSync(routerEntry, "export const routes = []", "utf8");
+
+      const buildIntrospection = (pathTemplate: string) => ({
+        routeNameMap: new Map([["MyPage", "MyPage"]]),
+        routePathMap: new Map([[pathTemplate, "MyPage"]]),
+        routeMetaEntries: [{
+          componentName: "MyPage",
+          name: "MyPage",
+          path: pathTemplate,
+          pathTemplate,
+          params: [],
+          query: [],
+        }],
+      });
+
+      mocks.parseRouterFileFromCwd
+        .mockResolvedValueOnce(buildIntrospection("/first"))
+        .mockRejectedValueOnce(new Error("router introspection failed"))
+        .mockResolvedValueOnce(buildIntrospection("/third"));
+
+      const plugin = createDevProcessorPlugin({
+        elementMetadata: new Map(),
+        nativeWrappers: {},
+        optionKeyAttribute: {},
+        skipTestIdGenerationInsideComponents: [],
+        getPageDirs: () => ["src/views"],
+        getComponentDirs: () => ["src/components"],
+        getLayoutDirs: () => ["src/layouts"],
+        getViewsDir: () => "src/views",
+        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
+        getWrapperSearchRoots: () => [],
+        projectRootRef: { current: projectRoot },
+        normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
+        basePageClassPath: path.join(projectRoot, "base-page.ts"),
+        generation: resolveGenerationSupportOptions({
+          customPomAttachments: [],
+          nameCollisionBehavior: "error",
+          testIdAttribute: "data-testid",
+          routerAwarePoms: true,
+          routerType: "vue-router",
+          routerEntry: "src/router/index.ts",
+        }),
+        getResolvedRouterEntry: () => routerEntry,
+        loggerRef: {
+          current: {
+            info() {},
+            debug() {},
+            warn() {},
+          },
+        },
+      });
+
+      const devPlugin = plugin as {
+        configureServer?: (server: DevServerStub) => void | Promise<void>;
+        handleHotUpdate?: (ctx: { file: string }) => void;
+      };
+      const configureServer = devPlugin.configureServer;
+      const handleHotUpdate = devPlugin.handleHotUpdate;
+      if (!configureServer || !handleHotUpdate) {
+        throw new Error("Expected configureServer and handleHotUpdate to exist");
+      }
+
+      const server = createDevServerStub();
+      await configureServer(server);
+      await waitForCallCount(() => mocks.generateFiles.mock.calls.length >= 1);
+
+      const changeHandler = server.watcher.on.mock.calls.find(call => call[0] === "change")?.[1] as
+        | ((changedPath: string) => void)
+        | undefined;
+      if (!changeHandler) {
+        throw new Error("Expected a watcher change handler");
+      }
+
+      // The router edit marks route metadata stale, and the re-introspection fails.
+      changeHandler(routerEntry);
+      handleHotUpdate({ file: pagePath });
+      await waitForCallCount(() => server.config.logger.error.mock.calls.length >= 1);
+
+      expect(mocks.parseRouterFileFromCwd).toHaveBeenCalledTimes(2);
+      expect(mocks.generateFiles).toHaveBeenCalledTimes(1);
+
+      // The next save retries introspection instead of keeping the stale metadata.
+      handleHotUpdate({ file: pagePath });
+      await waitForCallCount(() => mocks.generateFiles.mock.calls.length >= 2);
+
+      expect(mocks.parseRouterFileFromCwd).toHaveBeenCalledTimes(3);
+      expect(mocks.generateFiles.mock.calls[1]?.[3].routeMetaByComponent?.MyPage?.template).toBe("/third");
     }
     finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
