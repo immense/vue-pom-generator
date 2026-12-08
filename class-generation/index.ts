@@ -140,7 +140,7 @@ interface RouteEntry {
   query: string[];
 }
 
-interface RouteMeta {
+export interface RouteMeta {
   /** Shortest route template — used for the static `route` property. */
   template: string;
   /** Every route that renders this component (name + template + declared params). */
@@ -316,7 +316,7 @@ async function introspectRouteMetaEntries(
   return routeMetaEntries;
 }
 
-function buildRouteMetaByComponent(routeMetaEntries: RouterIntrospectionResult["routeMetaEntries"]): Record<string, RouteMeta> {
+export function buildRouteMetaByComponent(routeMetaEntries: RouterIntrospectionResult["routeMetaEntries"]): Record<string, RouteMeta> {
   const map = new Map<string, RouteEntry[]>();
   for (const entry of routeMetaEntries) {
     const list = map.get(entry.componentName) ?? [];

@@ -8,7 +8,8 @@ import * as compilerDom from "@vue/compiler-dom";
 import { compileScript, parse as parseSfc } from "@vue/compiler-sfc";
 import type { PluginOption, ViteDevServer } from "vite";
 
-import { generateFiles } from "../../class-generation";
+import { buildRouteMetaByComponent, generateFiles } from "../../class-generation";
+import type { RouteMeta } from "../../class-generation";
 import type { ElementMetadata } from "../../metadata-collector";
 import { introspectNuxtPages, parseRouterFileFromCwd } from "../../router-introspection";
 import { createTestIdTransform } from "../../transform";
@@ -129,31 +130,38 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       const getPageDirsAbs = () => getPageDirs().map(dir => resolveProjectPath(dir));
 
       // Router introspection (dev-server): mirror the buildStart behavior.
-      const routerInitPromise = (async () => {
+      let routeMetaByComponent: Record<string, RouteMeta> | undefined;
+      let routeMetaStale = false;
+
+      const introspectRouter = async (): Promise<RouterIntrospectionResult | null> => {
         if (!routerAwarePoms) {
           setRouteNameToComponentNameMap(new Map());
           setResolveToComponentNameFn(() => null);
-          return;
+          return null;
         }
-
-        let result: RouterIntrospectionResult;
 
         if (routerType === "nuxt") {
-          result = await introspectNuxtPages(projectRootRef.current, { pageDirs: getPageDirsAbs() });
+          return await introspectNuxtPages(projectRootRef.current, { pageDirs: getPageDirsAbs() });
         }
-        else {
-          const resolvedRouterEntry = getResolvedRouterEntry();
-          if (!resolvedRouterEntry)
-            throw new Error("[vue-pom-generator] router.entry is required when router introspection is enabled.");
-          result = await parseRouterFileFromCwd(resolvedRouterEntry, {
-            moduleShims: routerModuleShims,
-            componentNaming: {
-              projectRoot: projectRootRef.current,
-              viewsDirAbs: getViewsDirAbs(),
-              sourceDirs: getSourceDirs(),
-              extraRoots: [process.cwd()],
-            },
-          });
+
+        const resolvedRouterEntry = getResolvedRouterEntry();
+        if (!resolvedRouterEntry)
+          throw new Error("[vue-pom-generator] router.entry is required when router introspection is enabled.");
+        return await parseRouterFileFromCwd(resolvedRouterEntry, {
+          moduleShims: routerModuleShims,
+          componentNaming: {
+            projectRoot: projectRootRef.current,
+            viewsDirAbs: getViewsDirAbs(),
+            sourceDirs: getSourceDirs(),
+            extraRoots: [process.cwd()],
+          },
+        });
+      };
+
+      const applyRouterResult = (result: RouterIntrospectionResult | null) => {
+        if (!result) {
+          routeMetaByComponent = undefined;
+          return;
         }
 
         const { routeNameMap, routePathMap } = result;
@@ -173,7 +181,24 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           }
           return null;
         });
+        routeMetaByComponent = routerAwarePoms
+          ? buildRouteMetaByComponent(result.routeMetaEntries)
+          : undefined;
+      };
+
+      const routerInitPromise = (async () => {
+        applyRouterResult(await introspectRouter());
       })();
+
+      // Generation reuses the introspection result instead of starting another Vite
+      // SSR server. Route definitions only change with non-SFC modules (or, in Nuxt,
+      // with page files), so a save of a component does not invalidate it.
+      const ensureRouteMeta = async () => {
+        if (!routeMetaStale)
+          return;
+        routeMetaStale = false;
+        applyRouterResult(await introspectRouter());
+      };
 
       const logInfo = (message: string) => loggerRef.current.info(message);
       const logDebug = (message: string) => loggerRef.current.debug(message);
@@ -181,6 +206,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       let scheduleVueFileRegenLocal: ((filePath: string, source: "hmr" | "fs") => void) | null = null;
 
       const formatMs = (ms: number) => `${ms.toFixed(1)}ms`;
+
+      // Module extensions that can define routes (as opposed to `.vue` templates).
+      const routeDefinitionExtensions = new Set([".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"]);
 
       const getScriptInfo = (
         descriptor: ReturnType<typeof parseSfc>["descriptor"],
@@ -401,6 +429,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           vueRouterFluentChaining: routerAwarePoms,
           routerEntry: getResolvedRouterEntry(),
           routerType,
+          routeMetaByComponent,
           elementMetadata,
         });
         const t1 = performance.now();
@@ -429,6 +458,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       const regenerateFromPending = async (reason: string) => {
         const t0 = performance.now();
         await initialBuildPromise;
+        await ensureRouteMeta();
 
         const nextHierarchy = new Map(snapshotHierarchy);
         const nextVuePathMap = new Map(snapshotVuePathMap);
@@ -571,6 +601,16 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         if (changedAbsPosix.includes("/vite-plugins/vue-pom-generator/")) {
           void server.restart();
         }
+
+        // Route definitions live in modules, not in SFC templates. When one changes,
+        // re-introspect once before the next generation instead of on every save.
+        const changedExtension = path.extname(changedAbsPosix);
+        if (
+          !changedAbsPosix.includes("/node_modules/")
+          && routeDefinitionExtensions.has(changedExtension)
+        ) {
+          routeMetaStale = true;
+        }
       });
 
       server.watcher.on("add", (p) => {
@@ -586,6 +626,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           await initialBuildPromise;
           // A new file can satisfy a lookup that previously resolved to nothing.
           resetWrapperContractCaches();
+          // Nuxt routes are derived from page files, so a new page changes them.
+          if (routerType === "nuxt")
+            routeMetaStale = true;
           pendingChangedVueFiles.add(p);
           scheduleAggregatedRegen();
         })();
@@ -603,6 +646,8 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         void (async () => {
           await initialBuildPromise;
           resetWrapperContractCaches();
+          if (routerType === "nuxt")
+            routeMetaStale = true;
           const absolutePath = path.resolve(p);
           const componentName = getComponentNameForFile(absolutePath);
           filePathToComponentName.delete(absolutePath);

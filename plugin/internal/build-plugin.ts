@@ -4,7 +4,8 @@ import process from "node:process";
 
 import type { PluginOption } from "vite";
 
-import { generateFiles } from "../../class-generation";
+import { buildRouteMetaByComponent, generateFiles } from "../../class-generation";
+import type { RouteMeta } from "../../class-generation";
 import type { ElementMetadata } from "../../metadata-collector";
 import { introspectNuxtPages, parseRouterFileFromCwd } from "../../router-introspection";
 import type { IComponentDependencies, RouterIntrospectionResult } from "../../utils";
@@ -122,6 +123,10 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
     dataTestIdCount: 0,
   };
 
+  // Built once in buildStart from the introspection result and reused by generation,
+  // so a build does not start a second nested Vite server to read the same routes.
+  let routeMetaByComponent: Record<string, RouteMeta> | undefined;
+
   const getViewsDirAbs = () =>
     path.isAbsolute(getViewsDir()) ? getViewsDir() : path.resolve(projectRootRef.current, getViewsDir());
   const getPageDirsAbs = () => getPageDirs().map(dir => path.isAbsolute(dir) ? dir : path.resolve(projectRootRef.current, dir));
@@ -224,6 +229,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         });
       }
 
+      routeMetaByComponent = buildRouteMetaByComponent(result.routeMetaEntries);
       const { routeNameMap, routePathMap } = result;
       setRouteNameToComponentNameMap(routeNameMap);
 
@@ -307,6 +313,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         vueRouterFluentChaining: routerAwarePoms,
         routerEntry: getResolvedRouterEntry(),
         routerType,
+        routeMetaByComponent,
         pageDirs: getPageDirs(),
         componentDirs: getComponentDirs(),
         layoutDirs: getLayoutDirs(),
