@@ -703,18 +703,21 @@ describe("dev processor option plumbing", () => {
 
       const server = createDevServerStub();
       let cancelRaceTimer: (() => void) | undefined;
-      await Promise.race([
-        Promise.resolve(configureServer(server)),
-        new Promise<never>((_resolve, reject) => {
-          const timer = setTimeout(
-            () => reject(new Error("configureServer waited for the initial generation")),
-            2000,
-          );
-          cancelRaceTimer = () => clearTimeout(timer);
-        }),
-      ]);
-      cancelRaceTimer?.();
-
+      try {
+        await Promise.race([
+          Promise.resolve(configureServer(server)),
+          new Promise<never>((_resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error("configureServer waited for the initial generation")),
+              2000,
+            );
+            cancelRaceTimer = () => clearTimeout(timer);
+          }),
+        ]);
+      }
+      finally {
+        cancelRaceTimer?.();
+      }
       expect(mocks.generateFiles).toHaveBeenCalledTimes(1);
       expect(server.ws.send).not.toHaveBeenCalled();
       expect(releaseGeneration).toBeTypeOf("function");
