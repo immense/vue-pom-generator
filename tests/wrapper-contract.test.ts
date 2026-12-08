@@ -356,6 +356,75 @@ describe('wrapper contract caching', () => {
     expect(resolveWrapperContractForTag(options())?.role).toBe('button')
   })
 
+  it('remembers nested wrappers reached through a cached contract', () => {
+    resetWrapperContractCaches()
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vue-pom-wrapper-cache-'))
+    const linkRoot = `
+      <template>
+        <a v-bind="$attrs" href="/somewhere"><slot /></a>
+      </template>
+      <script setup>
+      defineOptions({ inheritAttrs: false })
+      </script>
+    `
+    const grandchildPath = writeComponent(root, 'GrandControl', linkRoot)
+    const childPath = writeComponent(root, 'ChildControl', `
+      <template>
+        <GrandControl v-bind="$attrs"><slot /></GrandControl>
+      </template>
+      <script setup>
+      defineOptions({ inheritAttrs: false })
+      </script>
+    `)
+    const firstParentPath = writeComponent(root, 'FirstAction', `
+      <template>
+        <ChildControl v-bind="$attrs"><slot /></ChildControl>
+      </template>
+      <script setup>
+      defineOptions({ inheritAttrs: false })
+      </script>
+    `)
+    const secondParentPath = writeComponent(root, 'SecondAction', `
+      <template>
+        <ChildControl v-bind="$attrs"><slot /></ChildControl>
+      </template>
+      <script setup>
+      defineOptions({ inheritAttrs: false })
+      </script>
+    `)
+    const vueFilesPathMap = new Map([
+      ['GrandControl', grandchildPath],
+      ['ChildControl', childPath],
+      ['FirstAction', firstParentPath],
+      ['SecondAction', secondParentPath],
+    ])
+    const options = (tag: string) => ({
+      tag,
+      vueFilesPathMap,
+      wrapperSearchRoots: [path.join(root, 'src', 'components')],
+      testIdAttribute: 'data-testid',
+    })
+
+    // Resolving the first parent caches it, the child and the grandchild.
+    expect(resolveWrapperContractForTag(options('FirstAction'))?.role).toBe('link')
+
+    // The second parent is analyzed fresh but finds the child in the cache, so the
+    // grandchild is only recorded if the cached entry's nested paths are merged in.
+    expect(resolveWrapperContractForTag(options('SecondAction'))?.role).toBe('link')
+
+    fs.writeFileSync(grandchildPath, `
+      <template>
+        <button v-bind="$attrs"><slot /></button>
+      </template>
+      <script setup>
+      defineOptions({ inheritAttrs: false })
+      </script>
+    `)
+    invalidateWrapperContractForFile(grandchildPath)
+
+    expect(resolveWrapperContractForTag(options('SecondAction'))?.role).toBe('button')
+  })
+
   it('drops cached contracts on reset and on invalidating one file', () => {
     resetWrapperContractCaches()
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vue-pom-wrapper-cache-'))
