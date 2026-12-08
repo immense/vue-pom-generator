@@ -119,6 +119,27 @@ export interface VuePomGeneratorPluginOptions {
   runtime?: VuePomGeneratorRuntimeOptions;
 
   /**
+   * Dev-server behaviour.
+   */
+  dev?: {
+    /**
+     * Wait for the initial scan and generation before the dev server answers requests.
+     *
+     * The default is `false`: the server starts as soon as route introspection finishes,
+     * and the scan plus first generation run in the background. Set this to `true` when
+     * the app imports generated files during startup and cannot tolerate those files
+     * appearing a moment later.
+     *
+     * In both modes the dev server sends a `vue-pom-generator:ready` custom event over the
+     * WebSocket once the initial generation finishes. The event data is
+     * `{ components: number }`, the number of components in the generated snapshot. The
+     * event is not sent when the initial generation fails; the failure is logged through
+     * the dev server's logger instead.
+     */
+    awaitInitialGeneration?: boolean;
+  };
+
+  /**
    * Logging configuration for the generator plugins.
    *
    * All logs emitted by this package should share the same prefix:

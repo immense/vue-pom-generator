@@ -30,6 +30,7 @@ interface InternalPluginFactoryOptions {
   collectSource: (code: string, filename: string) => Promise<void>;
   isFileInScope: (filename: string) => boolean;
   generationOnly: boolean;
+  awaitInitialGeneration: boolean;
   loggerRef: { current: VuePomGeneratorLogger };
   annotatorRuntime: {
     enabled: boolean;
@@ -66,6 +67,7 @@ export function createInternalPlugins(options: InternalPluginFactoryOptions): { 
     annotatorRuntime,
     collectSource,
     generationOnly,
+    awaitInitialGeneration,
   } = options;
   const {
     routerAwarePoms,
@@ -136,6 +138,7 @@ export function createInternalPlugins(options: InternalPluginFactoryOptions): { 
     generation,
     getResolvedRouterEntry: resolveRouterEntry,
     loggerRef,
+    awaitInitialGeneration,
   });
 
   const virtualModules = createTestIdsVirtualModulesPlugin(componentHierarchyMap, elementMetadata);

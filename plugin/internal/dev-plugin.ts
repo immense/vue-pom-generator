@@ -47,6 +47,9 @@ interface DevProcessorOptions {
   getResolvedRouterEntry: () => string | undefined;
 
   loggerRef: { current: VuePomGeneratorLogger };
+
+  /** Block `configureServer` until the initial scan and generation finish. */
+  awaitInitialGeneration?: boolean;
 }
 
 export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOption {
@@ -67,6 +70,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
     generation,
     getResolvedRouterEntry,
     loggerRef,
+    awaitInitialGeneration = false,
   } = options;
   const {
     outDir,
@@ -438,7 +442,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         return { componentName, ms: performance.now() - started, compiled: true };
       };
 
-      const fullRebuildSnapshotFromFilesystem = (logLabel: string) => {
+      const fullRebuildSnapshotFromFilesystem = async (logLabel: string) => {
         const t0 = performance.now();
         // Directory contents drive wrapper path resolution; a fresh scan cannot trust per-file lookups.
         resetWrapperContractCaches();
@@ -487,7 +491,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         }
         else {
           const nextCache = new Map<string, CachedComponentAnalysis>();
-          for (const file of files) {
+          for (const [index, file] of files.entries()) {
             const res = compileVueFileIntoSnapshot(file.filePath, nextHierarchy, nextVuePathMap);
             if (res.compiled)
               compiledCount++;
@@ -499,6 +503,12 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
                 size: file.size,
                 dependencies,
               });
+            }
+            // Let the event loop run so the server can start listening and answer requests
+            // while the scan continues. Compiling one file is fast; yielding every so often
+            // keeps startup responsive without adding meaningful overhead.
+            if ((index + 1) % 25 === 0) {
+              await new Promise(resolve => setImmediate(resolve));
             }
           }
           saveComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, nextCache, warnCache);
@@ -552,22 +562,46 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       const pendingDeletedComponents = new Set<string>();
       let regenerationSequence: Promise<void> = Promise.resolve();
 
+      const logGenerationFailure = (reason: string, failure: Error | string) => {
+        const detail = typeof failure === "string" ? failure : failure.stack ?? failure.message;
+        server.config.logger.error(`[vue-pom-generator] dev generation failed during ${reason}: ${detail}`);
+      };
+
       const initialBuildPromise = (async () => {
         const t0 = performance.now();
         await routerInitPromise;
-        fullRebuildSnapshotFromFilesystem("startup");
+        await fullRebuildSnapshotFromFilesystem("startup");
         await generateAggregatedFromSnapshot("startup");
         const t1 = performance.now();
         logInfo(`startup total: ${formatMs(t1 - t0)}`);
       })();
 
-      const logGenerationError = (reason: string, message: string) => {
-        server.config.logger.error(`[vue-pom-generator] dev generation failed during ${reason}: ${message}`);
-      };
+      // Resolves to null on success, or to the error that ended the startup build. Every
+      // consumer awaits this instead of the raw promise, so one startup failure cannot
+      // rethrow into the watcher handlers or be reported as an unhandled rejection.
+      const initialBuildSettled: Promise<Error | null> = initialBuildPromise.then(
+        () => null,
+        (error) => {
+          logGenerationFailure("startup", error instanceof Error ? error : String(error));
+          loggerRef.current.warn(
+            "[vue-pom-generator] Saving a component will not regenerate the POM files until the dev server restarts, because the first generation failed.",
+          );
+          return error instanceof Error ? error : new Error(String(error));
+        },
+      );
 
       const regenerateFromPending = async (reason: string) => {
         const t0 = performance.now();
-        await initialBuildPromise;
+        const startupFailure = await initialBuildSettled;
+        if (startupFailure) {
+          // The in-memory snapshot may be incomplete, so regenerating now could write
+          // fewer POM members than the project has. Queue entries are dropped because
+          // they cannot be applied until the server restarts.
+          logDebug(`skipped(${reason}): startup generation failed earlier`);
+          pendingChangedVueFiles.clear();
+          pendingDeletedComponents.clear();
+          return null;
+        }
         await ensureRouteMeta();
 
         const nextHierarchy = new Map(snapshotHierarchy);
@@ -651,15 +685,17 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
             }
             maxWaitTimer = null;
             void enqueueRegeneration("max-wait")
-              .then(({ files, deletedCount, compileMs, preGenerateMs, generateMs, totalMs }) => {
+              .then((result) => {
+                if (!result)
+                  return;
+                const { files, deletedCount, compileMs, preGenerateMs, generateMs, totalMs } = result;
                 logInfo(
                   `max-wait: files=${files.length} deleted=${deletedCount} `
                   + `compile=${formatMs(compileMs)} wall=${formatMs(preGenerateMs)} gen=${formatMs(generateMs)} total=${formatMs(totalMs)}`,
                 );
               })
               .catch((error) => {
-                const message = error instanceof Error ? error.message : String(error);
-                logGenerationError("max-wait", message);
+                logGenerationFailure("max-wait", error instanceof Error ? error : String(error));
               });
           }, MAX_WAIT_MS);
         }
@@ -681,7 +717,10 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
           const reason = pendingChangedVueFiles.size || pendingDeletedComponents.size ? "batched" : "noop";
           void enqueueRegeneration(reason)
-            .then(({ files, deletedCount, compileMs, preGenerateMs, generateMs, totalMs }) => {
+            .then((result) => {
+              if (!result)
+                return;
+              const { files, deletedCount, compileMs, preGenerateMs, generateMs, totalMs } = result;
               if (files.length || deletedCount) {
                 logInfo(
                   `batched: files=${files.length} deleted=${deletedCount} `
@@ -690,8 +729,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
               }
             })
             .catch((error) => {
-              const message = error instanceof Error ? error.message : String(error);
-              logGenerationError(reason, message);
+              logGenerationFailure(reason, error instanceof Error ? error : String(error));
             });
         }, 75);
       }
@@ -733,7 +771,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           return;
 
         void (async () => {
-          await initialBuildPromise;
+          await initialBuildSettled;
           // A new file can satisfy a lookup that previously resolved to nothing.
           resetWrapperContractCaches();
           // Nuxt routes are derived from page files, so a new page changes them.
@@ -754,7 +792,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           return;
 
         void (async () => {
-          await initialBuildPromise;
+          await initialBuildSettled;
           resetWrapperContractCaches();
           if (routerType === "nuxt")
             markRouteMetaStale();
@@ -770,7 +808,33 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         // The initial snapshot build/generate is started immediately above.
       }, 250);
 
-      await initialBuildPromise;
+      const reportInitialGeneration = () => {
+        server.ws.send({
+          type: "custom",
+          event: "vue-pom-generator:ready",
+          data: { components: snapshotHierarchy.size },
+        });
+      };
+
+      // Router introspection starts a nested Vite server, which cannot run once this
+      // server is listening (its module transport collides with this one). The startup
+      // error is already logged by `initialBuildSettled`, so awaiting it here cannot
+      // surface as an unhandled rejection.
+      await routerInitPromise;
+
+      if (awaitInitialGeneration) {
+        const startupFailure = await initialBuildSettled;
+        if (startupFailure)
+          throw startupFailure;
+        reportInitialGeneration();
+        return;
+      }
+
+      // Default: let Vite finish starting so the app can load while generation runs.
+      void initialBuildSettled.then((startupFailure) => {
+        if (!startupFailure)
+          reportInitialGeneration();
+      });
     },
   } satisfies PluginOption;
 }
