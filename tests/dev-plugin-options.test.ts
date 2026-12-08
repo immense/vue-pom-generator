@@ -4,8 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveGenerationSupportOptions } from "../plugin/resolved-generation-options";
-import { createDevProcessorPlugin } from "../plugin/internal/dev-plugin";
+import { makeDevPlugin } from "./helpers/dev-plugin";
 import type { PlaywrightOutputStructure } from "../plugin/types";
 import type { IComponentDependencies, NativeWrappersMap } from "../utils";
 
@@ -136,35 +135,18 @@ describe("dev processor option plumbing", () => {
       const wrapperSearchRoots = [path.join(projectRoot, "shared-wrappers")];
       const basePageClassPath = path.join(projectRoot, "base-page.ts");
 
-      const plugin = createDevProcessorPlugin({
-        elementMetadata: new Map(),
-        nativeWrappers: {},
-        optionKeyAttribute: {},
-        skipTestIdGenerationInsideComponents: [],
-        getPageDirs: () => ["src/views"],
-        getComponentDirs: () => ["src/components"],
-        getLayoutDirs: () => ["src/layouts"],
-        getViewsDir: () => "src/views",
-        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-        getWrapperSearchRoots: () => wrapperSearchRoots,
-        projectRootRef: { current: projectRoot },
-        normalizedBasePagePath: path.posix.normalize(basePageClassPath),
-        basePageClassPath,
-        generation: resolveGenerationSupportOptions({
-          customPomAttachments: [],
-          nameCollisionBehavior: "error",
-          typescriptOutputStructure: "split",
-          testIdAttribute: "data-testid",
-          routerAwarePoms: false,
-        }),
-        getResolvedRouterEntry: () => undefined,
-        loggerRef: {
-          current: {
-            info() {},
-            debug() {},
-            warn,
-          },
-        },
+      const plugin = makeDevPlugin(projectRoot, {
+      getWrapperSearchRoots: () => wrapperSearchRoots,
+      normalizedBasePagePath: path.posix.normalize(basePageClassPath),
+      basePageClassPath,
+      generation: { typescriptOutputStructure: "split" },
+      loggerRef: {
+      current: {
+      info() {},
+      debug() {},
+      warn,
+      },
+      },
       });
 
       const devPlugin = plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> };
@@ -225,35 +207,7 @@ describe("dev processor option plumbing", () => {
         "utf8",
       );
 
-      const plugin = createDevProcessorPlugin({
-        elementMetadata: new Map(),
-        nativeWrappers: {},
-        optionKeyAttribute: {},
-        skipTestIdGenerationInsideComponents: [],
-        getPageDirs: () => ["src/views"],
-        getComponentDirs: () => ["src/components"],
-        getLayoutDirs: () => ["src/layouts"],
-        getViewsDir: () => "src/views",
-        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-        getWrapperSearchRoots: () => [],
-        projectRootRef: { current: projectRoot },
-        normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-        basePageClassPath: path.join(projectRoot, "base-page.ts"),
-        generation: resolveGenerationSupportOptions({
-          customPomAttachments: [],
-          nameCollisionBehavior: "error",
-          testIdAttribute: "data-testid",
-          routerAwarePoms: false,
-        }),
-        getResolvedRouterEntry: () => undefined,
-        loggerRef: {
-          current: {
-            info() {},
-            debug() {},
-            warn() {},
-          },
-        },
-      });
+      const plugin = makeDevPlugin(projectRoot);
 
       const devPlugin = plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> };
       const configureServer = devPlugin.configureServer;
@@ -293,36 +247,7 @@ describe("dev processor option plumbing", () => {
         };
       });
 
-      const plugin = createDevProcessorPlugin({
-        elementMetadata: new Map(),
-        nativeWrappers: {},
-        optionKeyAttribute: {},
-        skipTestIdGenerationInsideComponents: [],
-        getPageDirs: () => ["src/views"],
-        getComponentDirs: () => ["src/components"],
-        getLayoutDirs: () => ["src/layouts"],
-        getViewsDir: () => "src/views",
-        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-        getWrapperSearchRoots: () => [],
-        projectRootRef: { current: projectRoot },
-        normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-        basePageClassPath: path.join(projectRoot, "base-page.ts"),
-        generation: resolveGenerationSupportOptions({
-          customPomAttachments: [],
-          nameCollisionBehavior: "error",
-          testIdAttribute: "data-testid",
-          routerAwarePoms: false,
-        }),
-        getResolvedRouterEntry: () => undefined,
-        awaitInitialGeneration: true,
-        loggerRef: {
-          current: {
-            info() {},
-            debug() {},
-            warn() {},
-          },
-        },
-      });
+      const plugin = makeDevPlugin(projectRoot, { awaitInitialGeneration: true });
 
       const devPlugin = plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> };
       const configureServer = devPlugin.configureServer;
@@ -366,36 +291,13 @@ describe("dev processor option plumbing", () => {
         .mockResolvedValueOnce(buildIntrospection("/first"))
         .mockResolvedValueOnce(buildIntrospection("/second"));
 
-      const plugin = createDevProcessorPlugin({
-        elementMetadata: new Map(),
-        nativeWrappers: {},
-        optionKeyAttribute: {},
-        skipTestIdGenerationInsideComponents: [],
-        getPageDirs: () => ["src/views"],
-        getComponentDirs: () => ["src/components"],
-        getLayoutDirs: () => ["src/layouts"],
-        getViewsDir: () => "src/views",
-        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-        getWrapperSearchRoots: () => [],
-        projectRootRef: { current: projectRoot },
-        normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-        basePageClassPath: path.join(projectRoot, "base-page.ts"),
-        generation: resolveGenerationSupportOptions({
-          customPomAttachments: [],
-          nameCollisionBehavior: "error",
-          testIdAttribute: "data-testid",
-          routerAwarePoms: true,
-          routerType: "vue-router",
-          routerEntry: "src/router/index.ts",
-        }),
-        getResolvedRouterEntry: () => routerEntry,
-        loggerRef: {
-          current: {
-            info() {},
-            debug() {},
-            warn() {},
-          },
-        },
+      const plugin = makeDevPlugin(projectRoot, {
+      generation: {
+      routerAwarePoms: true,
+      routerType: "vue-router",
+      routerEntry: "src/router/index.ts",
+      },
+      getResolvedRouterEntry: () => routerEntry,
       });
 
       const devPlugin = plugin as {
@@ -474,36 +376,13 @@ describe("dev processor option plumbing", () => {
         .mockRejectedValueOnce(new Error("router introspection failed"))
         .mockResolvedValueOnce(buildIntrospection("/third"));
 
-      const plugin = createDevProcessorPlugin({
-        elementMetadata: new Map(),
-        nativeWrappers: {},
-        optionKeyAttribute: {},
-        skipTestIdGenerationInsideComponents: [],
-        getPageDirs: () => ["src/views"],
-        getComponentDirs: () => ["src/components"],
-        getLayoutDirs: () => ["src/layouts"],
-        getViewsDir: () => "src/views",
-        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-        getWrapperSearchRoots: () => [],
-        projectRootRef: { current: projectRoot },
-        normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-        basePageClassPath: path.join(projectRoot, "base-page.ts"),
-        generation: resolveGenerationSupportOptions({
-          customPomAttachments: [],
-          nameCollisionBehavior: "error",
-          testIdAttribute: "data-testid",
-          routerAwarePoms: true,
-          routerType: "vue-router",
-          routerEntry: "src/router/index.ts",
-        }),
-        getResolvedRouterEntry: () => routerEntry,
-        loggerRef: {
-          current: {
-            info() {},
-            debug() {},
-            warn() {},
-          },
-        },
+      const plugin = makeDevPlugin(projectRoot, {
+      generation: {
+      routerAwarePoms: true,
+      routerType: "vue-router",
+      routerEntry: "src/router/index.ts",
+      },
+      getResolvedRouterEntry: () => routerEntry,
       });
 
       const devPlugin = plugin as {
@@ -571,37 +450,14 @@ describe("dev processor option plumbing", () => {
         }],
       });
 
-      const plugin = createDevProcessorPlugin({
-        elementMetadata: new Map(),
-        nativeWrappers: {},
-        optionKeyAttribute: {},
-        skipTestIdGenerationInsideComponents: [],
-        getPageDirs: () => ["src/views"],
-        getComponentDirs: () => ["src/components"],
-        getLayoutDirs: () => ["src/layouts"],
-        getViewsDir: () => "src/views",
-        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-        getWrapperSearchRoots: () => [],
-        projectRootRef: { current: projectRoot },
-        normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-        basePageClassPath: path.join(projectRoot, "base-page.ts"),
-        generation: resolveGenerationSupportOptions({
-          customPomAttachments: [],
-          nameCollisionBehavior: "error",
-          testIdAttribute: "data-testid",
-          routerAwarePoms: true,
-          routerType: "vue-router",
-          routerEntry: "src/router/index.ts",
-          componentGraph: true,
-        }),
-        getResolvedRouterEntry: () => routerEntry,
-        loggerRef: {
-          current: {
-            info() {},
-            debug() {},
-            warn() {},
-          },
-        },
+      const plugin = makeDevPlugin(projectRoot, {
+      generation: {
+      routerAwarePoms: true,
+      routerType: "vue-router",
+      routerEntry: "src/router/index.ts",
+      componentGraph: true,
+      },
+      getResolvedRouterEntry: () => routerEntry,
       });
 
       const devPlugin = plugin as {
@@ -672,36 +528,13 @@ describe("dev processor option plumbing", () => {
         }))
         .mockResolvedValueOnce(buildIntrospection("/third"));
 
-      const plugin = createDevProcessorPlugin({
-        elementMetadata: new Map(),
-        nativeWrappers: {},
-        optionKeyAttribute: {},
-        skipTestIdGenerationInsideComponents: [],
-        getPageDirs: () => ["src/views"],
-        getComponentDirs: () => ["src/components"],
-        getLayoutDirs: () => ["src/layouts"],
-        getViewsDir: () => "src/views",
-        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-        getWrapperSearchRoots: () => [],
-        projectRootRef: { current: projectRoot },
-        normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-        basePageClassPath: path.join(projectRoot, "base-page.ts"),
-        generation: resolveGenerationSupportOptions({
-          customPomAttachments: [],
-          nameCollisionBehavior: "error",
-          testIdAttribute: "data-testid",
-          routerAwarePoms: true,
-          routerType: "vue-router",
-          routerEntry: "src/router/index.ts",
-        }),
-        getResolvedRouterEntry: () => routerEntry,
-        loggerRef: {
-          current: {
-            info() {},
-            debug() {},
-            warn() {},
-          },
-        },
+      const plugin = makeDevPlugin(projectRoot, {
+      generation: {
+      routerAwarePoms: true,
+      routerType: "vue-router",
+      routerEntry: "src/router/index.ts",
+      },
+      getResolvedRouterEntry: () => routerEntry,
       });
 
       const devPlugin = plugin as {
@@ -761,34 +594,15 @@ describe("dev processor option plumbing", () => {
 
       const compilePhaseMessage = async (testIdAttribute: string) => {
         const infos: string[] = [];
-        const plugin = createDevProcessorPlugin({
-          elementMetadata: new Map(),
-          nativeWrappers: {},
-          optionKeyAttribute: {},
-          skipTestIdGenerationInsideComponents: [],
-          getPageDirs: () => ["src/views"],
-          getComponentDirs: () => ["src/components"],
-          getLayoutDirs: () => ["src/layouts"],
-          getViewsDir: () => "src/views",
-          getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-          getWrapperSearchRoots: () => [],
-          projectRootRef: { current: projectRoot },
-          normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-          basePageClassPath: path.join(projectRoot, "base-page.ts"),
-          generation: resolveGenerationSupportOptions({
-            customPomAttachments: [],
-            nameCollisionBehavior: "error",
-            testIdAttribute,
-            routerAwarePoms: false,
-          }),
-          getResolvedRouterEntry: () => undefined,
-          loggerRef: {
-            current: {
-              info: (message: string) => infos.push(message),
-              debug() {},
-              warn() {},
-            },
-          },
+        const plugin = makeDevPlugin(projectRoot, {
+        generation: { testIdAttribute },
+        loggerRef: {
+        current: {
+        info: (message: string) => infos.push(message),
+        debug() {},
+        warn() {},
+        },
+        },
         });
 
         const configureServer = (plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> }).configureServer;
@@ -827,34 +641,15 @@ describe("dev processor option plumbing", () => {
 
       const compilePhaseMessage = async () => {
         const infos: string[] = [];
-        const plugin = createDevProcessorPlugin({
-          elementMetadata: new Map(),
-          nativeWrappers: {},
-          optionKeyAttribute: {},
-          skipTestIdGenerationInsideComponents: [],
-          getPageDirs: () => ["src/views"],
-          getComponentDirs: () => ["src/components"],
-          getLayoutDirs: () => ["src/layouts"],
-          getViewsDir: () => "src/views",
-          getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-          getWrapperSearchRoots: () => [wrapperDir],
-          projectRootRef: { current: projectRoot },
-          normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-          basePageClassPath: path.join(projectRoot, "base-page.ts"),
-          generation: resolveGenerationSupportOptions({
-            customPomAttachments: [],
-            nameCollisionBehavior: "error",
-            testIdAttribute: "data-testid",
-            routerAwarePoms: false,
-          }),
-          getResolvedRouterEntry: () => undefined,
-          loggerRef: {
-            current: {
-              info: (message: string) => infos.push(message),
-              debug() {},
-              warn() {},
-            },
-          },
+        const plugin = makeDevPlugin(projectRoot, {
+        getWrapperSearchRoots: () => [wrapperDir],
+        loggerRef: {
+        current: {
+        info: (message: string) => infos.push(message),
+        debug() {},
+        warn() {},
+        },
+        },
         });
 
         const configureServer = (plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> }).configureServer;
@@ -899,35 +694,7 @@ describe("dev processor option plumbing", () => {
         });
       });
 
-      const plugin = createDevProcessorPlugin({
-        elementMetadata: new Map(),
-        nativeWrappers: {},
-        optionKeyAttribute: {},
-        skipTestIdGenerationInsideComponents: [],
-        getPageDirs: () => ["src/views"],
-        getComponentDirs: () => ["src/components"],
-        getLayoutDirs: () => ["src/layouts"],
-        getViewsDir: () => "src/views",
-        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-        getWrapperSearchRoots: () => [],
-        projectRootRef: { current: projectRoot },
-        normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-        basePageClassPath: path.join(projectRoot, "base-page.ts"),
-        generation: resolveGenerationSupportOptions({
-          customPomAttachments: [],
-          nameCollisionBehavior: "error",
-          testIdAttribute: "data-testid",
-          routerAwarePoms: false,
-        }),
-        getResolvedRouterEntry: () => undefined,
-        loggerRef: {
-          current: {
-            info() {},
-            debug() {},
-            warn() {},
-          },
-        },
-      });
+      const plugin = makeDevPlugin(projectRoot, { awaitInitialGeneration: false });
 
       const configureServer = (plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> }).configureServer;
       if (!configureServer) {
@@ -973,32 +740,16 @@ describe("dev processor option plumbing", () => {
 
       mocks.generateFiles.mockRejectedValueOnce(new Error("POM member-name collision"));
 
-      const plugin = createDevProcessorPlugin({
-        elementMetadata: new Map(),
-        nativeWrappers: {},
-        optionKeyAttribute: {},
-        skipTestIdGenerationInsideComponents: [],
-        getPageDirs: () => ["src/views"],
-        getComponentDirs: () => ["src/components"],
-        getLayoutDirs: () => ["src/layouts"],
-        getViewsDir: () => "src/views",
-        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-        getWrapperSearchRoots: () => [],
-        projectRootRef: { current: projectRoot },
-        normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-        basePageClassPath: path.join(projectRoot, "base-page.ts"),
-        generation: resolveGenerationSupportOptions({
-          customPomAttachments: [],
-          nameCollisionBehavior: "error",
-          testIdAttribute: "data-testid",
-          routerAwarePoms: false,
-        }),
-        getResolvedRouterEntry: () => undefined,
+      const debugs: string[] = [];
+      const warn = vi.fn();
+
+      const plugin = makeDevPlugin(projectRoot, {
+        awaitInitialGeneration: false,
         loggerRef: {
           current: {
             info() {},
-            debug() {},
-            warn() {},
+            debug: (message: string) => debugs.push(message),
+            warn,
           },
         },
       });
@@ -1021,72 +772,21 @@ describe("dev processor option plumbing", () => {
       expect(logged).toContain("dev generation failed during startup");
       expect(logged).toContain("POM member-name collision");
       expect(server.ws.send).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("will not regenerate the POM files until the dev server restarts"));
 
-      // A save after a failed startup must not regenerate from an incomplete snapshot.
-      handleHotUpdate({ file: path.join(projectRoot, "src", "views", "MyPage.vue") });
-      await new Promise(resolve => setTimeout(resolve, 250));
+      // A save after a failed startup must not regenerate from an incomplete snapshot,
+      // and the queued file must not stay in the pending set.
+      const pagePath = path.join(projectRoot, "src", "views", "MyPage.vue");
+      const queuedMessages = () => debugs.filter(message => message.startsWith("queued(hmr)"));
+
+      handleHotUpdate({ file: pagePath });
+      await waitForCallCount(() => debugs.some(message => message.startsWith("skipped(")));
+
+      handleHotUpdate({ file: pagePath });
+      await waitForCallCount(() => queuedMessages().length >= 2);
+
+      expect(queuedMessages().at(-1)).toBe("queued(hmr): files=1 deleted=0");
       expect(mocks.generateFiles).toHaveBeenCalledTimes(1);
-    }
-    finally {
-      fs.rmSync(projectRoot, { recursive: true, force: true });
-    }
-  });
-  it("reuses the analysis cache only while the generator options match", async () => {
-    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-generator-dev-cache-options-"));
-
-    try {
-      fs.mkdirSync(path.join(projectRoot, "src", "views"), { recursive: true });
-      fs.writeFileSync(
-        path.join(projectRoot, "src", "views", "MyPage.vue"),
-        "<template><button>Save</button></template>",
-        "utf8",
-      );
-
-      const compilePhaseMessage = async (testIdAttribute: string) => {
-        const infos: string[] = [];
-        const plugin = createDevProcessorPlugin({
-          elementMetadata: new Map(),
-          nativeWrappers: {},
-          optionKeyAttribute: {},
-          skipTestIdGenerationInsideComponents: [],
-          getPageDirs: () => ["src/views"],
-          getComponentDirs: () => ["src/components"],
-          getLayoutDirs: () => ["src/layouts"],
-          getViewsDir: () => "src/views",
-          getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-          getWrapperSearchRoots: () => [],
-          projectRootRef: { current: projectRoot },
-          normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-          basePageClassPath: path.join(projectRoot, "base-page.ts"),
-          generation: resolveGenerationSupportOptions({
-            customPomAttachments: [],
-            nameCollisionBehavior: "error",
-            testIdAttribute,
-            routerAwarePoms: false,
-          }),
-          getResolvedRouterEntry: () => undefined,
-          loggerRef: {
-            current: {
-              info: (message: string) => infos.push(message),
-              debug() {},
-              warn() {},
-            },
-          },
-        });
-
-        const configureServer = (plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> }).configureServer;
-        if (!configureServer) {
-          throw new Error("Expected configureServer to exist");
-        }
-        await configureServer(createDevServerStub());
-
-        return infos.find(message => message.includes("compile(startup)")) ?? "";
-      };
-
-      expect(await compilePhaseMessage("data-testid")).not.toContain("cache hit");
-      expect(await compilePhaseMessage("data-testid")).toContain("cache hit");
-      // The cached dependencies were built for the old attribute, so they are discarded.
-      expect(await compilePhaseMessage("data-qa")).not.toContain("cache hit");
     }
     finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
