@@ -5,6 +5,7 @@ import path from "node:path";
 import process from "node:process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NodeTransform } from "@vue/compiler-core";
+import { toPosixSlashes } from "../plugin/path-utils";
 import { createVuePomGeneratorPlugins, defineNuxtPomGeneratorConfig, defineVuePomGeneratorConfig, vuePomGenerator } from "../index";
 
 vi.mock("../plugin/nuxt-discovery", () => ({
@@ -214,7 +215,7 @@ describe("createVuePomGeneratorPlugins options", () => {
       expect(patchedNodeTransforms).toHaveLength(1);
 
       const { parse, compileTemplate } = await import("@vue/compiler-sfc");
-      const filename = path.posix.join(projectRoot.split(path.sep).join("/"), "src/views/HomeView.vue");
+      const filename = toPosixSlashes(path.join(projectRoot, "src", "views", "HomeView.vue"));
       const source = fs.readFileSync(path.join(projectRoot, "src", "views", "HomeView.vue"), "utf8");
       const { descriptor } = parse(source, { filename });
       const compiled = compileTemplate({
