@@ -28,6 +28,10 @@ const maxTotalMs = maxTotalArg ? Number(maxTotalArg.slice("--max-total-ms=".leng
 
 assert(Number.isInteger(componentCount) && componentCount >= 2, "components must be an integer >= 2");
 assert(Number.isInteger(wrapperCount) && wrapperCount >= 1, "wrappers must be an integer >= 1");
+assert(
+  maxTotalMs === null || (Number.isFinite(maxTotalMs) && maxTotalMs > 0),
+  `--max-total-ms must be a positive number, received "${maxTotalArg?.slice("--max-total-ms=".length)}"`,
+);
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-startup-bench-"));
 const sourceDir = path.join(root, "src/components");
@@ -93,13 +97,32 @@ const options = {
 };
 
 const phases = { scanMs: 0, generateMs: 0 };
+
+/**
+ * Read the millisecond value that follows `<label> ... in ` in a plugin log line.
+ * Parsing by string position keeps the benchmark independent of the numbers in the
+ * line (file counts, component counts) while still failing loudly if the wording moves.
+ */
+function readPhaseMs(message, label) {
+  const labelIndex = message.indexOf(`${label}:`);
+  if (labelIndex < 0) {
+    return null;
+  }
+  const markerIndex = message.indexOf(" in ", labelIndex);
+  if (markerIndex < 0) {
+    return null;
+  }
+  const value = Number.parseFloat(message.slice(markerIndex + " in ".length));
+  return Number.isFinite(value) ? Math.round(value) : null;
+}
+
 const logger = createLogger("info", { allowClearScreen: false });
 const originalInfo = logger.info.bind(logger);
 logger.info = (message, logOptions) => {
-  const scan = /compile\(startup\): \d+\/\d+ files in ([\d.]+)ms/.exec(message);
-  if (scan) phases.scanMs = Math.round(Number(scan[1]));
-  const generate = /generate\(startup\): .* in ([\d.]+)ms/.exec(message);
-  if (generate) phases.generateMs = Math.round(Number(generate[1]));
+  const scanMs = readPhaseMs(message, "compile(startup)");
+  if (scanMs !== null) phases.scanMs = scanMs;
+  const generateMs = readPhaseMs(message, "generate(startup)");
+  if (generateMs !== null) phases.generateMs = generateMs;
   originalInfo(message, logOptions);
 };
 
@@ -120,30 +143,39 @@ async function measureDevStartup(withGenerator) {
   return Math.round(elapsed);
 }
 
-const oneShotStarted = performance.now();
-await generateVuePoms(options, { root, logLevel: "error" });
-const oneShotMs = Math.round(performance.now() - oneShotStarted);
+try {
+  const oneShotStarted = performance.now();
+  await generateVuePoms(options, { root, logLevel: "error" });
+  const oneShotMs = Math.round(performance.now() - oneShotStarted);
 
-const scanAndGenerateMs = await measureDevStartup(true);
-const devStartupMs = await measureDevStartup(false);
+  const scanAndGenerateMs = await measureDevStartup(true);
+  const devStartupMs = await measureDevStartup(false);
 
-const total = oneShotMs + scanAndGenerateMs;
-const report = {
-  components: componentCount,
-  wrappers: wrapperCount,
-  oneShotMs,
-  scanMs: phases.scanMs,
-  generateMs: phases.generateMs,
-  devStartupMs: scanAndGenerateMs,
-  devStartupWithoutPluginMs: devStartupMs,
-  totalMs: total,
-};
+  assert(
+    phases.scanMs > 0 && phases.generateMs > 0,
+    "The dev server did not log scan and generate timings. The plugin's log wording changed, "
+    + "so the benchmark can no longer read its phases; update readPhaseMs to match.",
+  );
 
-console.log(JSON.stringify(report));
+  const total = oneShotMs + scanAndGenerateMs;
+  const report = {
+    components: componentCount,
+    wrappers: wrapperCount,
+    oneShotMs,
+    scanMs: phases.scanMs,
+    generateMs: phases.generateMs,
+    devStartupMs: scanAndGenerateMs,
+    devStartupWithoutPluginMs: devStartupMs,
+    totalMs: total,
+  };
 
-if (maxTotalMs !== null && total > maxTotalMs) {
-  console.error(`startup regression: total ${total}ms exceeds the ${maxTotalMs}ms budget`);
-  process.exitCode = 1;
+  console.log(JSON.stringify(report));
+
+  if (maxTotalMs !== null && total > maxTotalMs) {
+    console.error(`startup regression: total ${total}ms exceeds the ${maxTotalMs}ms budget`);
+    process.exitCode = 1;
+  }
 }
-
-fs.rmSync(root, { recursive: true, force: true });
+finally {
+  fs.rmSync(root, { recursive: true, force: true });
+}

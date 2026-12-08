@@ -44,13 +44,16 @@ one-shot and dev-startup time exceeds a budget.
 
 ## Measuring a real application
 
-Start the dev server with the plugin's info logging enabled:
+Set the plugin's info logging in your Vite config:
 
-```sh
-VUE_POM_GENERATOR_VERBOSITY=info vite
+```ts
+createVuePomGeneratorPlugins({
+  logging: { verbosity: "info" },
+  // ...your other options
+})
 ```
 
-The log then contains these lines:
+Then start the dev server as usual. The log then contains these lines:
 
 - `scan(startup): found N .vue files ...`
 - `compile(startup): N/N files in <ms> (components=N)`
