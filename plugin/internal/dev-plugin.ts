@@ -131,6 +131,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
       // Router introspection (dev-server): mirror the buildStart behavior.
       let routeMetaByComponent: Record<string, RouteMeta> | undefined;
+      // Kept so `componentGraph` generation reuses this introspection instead of starting
+      // another one.
+      let routeMetaEntries: RouterIntrospectionResult["routeMetaEntries"] = [];
       // Counts invalidations so an invalidation that arrives while introspection is
       // running is not erased by the result of that introspection.
       let routeMetaVersion = 0;
@@ -167,6 +170,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       const applyRouterResult = (result: RouterIntrospectionResult | null) => {
         if (!result) {
           routeMetaByComponent = undefined;
+          routeMetaEntries = [];
           return;
         }
 
@@ -187,6 +191,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           }
           return null;
         });
+        routeMetaEntries = result.routeMetaEntries;
         routeMetaByComponent = routerAwarePoms
           ? buildRouteMetaByComponent(result.routeMetaEntries)
           : undefined;
@@ -439,6 +444,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           routerEntry: getResolvedRouterEntry(),
           routerType,
           routeMetaByComponent,
+          routeMetaEntries,
           elementMetadata,
         });
         const t1 = performance.now();

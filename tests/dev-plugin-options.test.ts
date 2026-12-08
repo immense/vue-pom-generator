@@ -38,6 +38,7 @@ type GenerateFilesCall = [
     layoutDirs?: string[];
     typescriptOutputStructure?: PlaywrightOutputStructure;
     routeMetaByComponent?: Record<string, { template: string }>;
+    routeMetaEntries?: Array<{ pathTemplate: string }>;
   },
 ];
 
@@ -533,6 +534,94 @@ describe("dev processor option plumbing", () => {
 
       expect(mocks.parseRouterFileFromCwd).toHaveBeenCalledTimes(3);
       expect(mocks.generateFiles.mock.calls[1]?.[3].routeMetaByComponent?.MyPage?.template).toBe("/third");
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("passes the introspected route entries to componentGraph generation", async () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-generator-dev-route-graph-"));
+    const pagePath = path.join(projectRoot, "src", "views", "MyPage.vue");
+    const routerEntry = path.join(projectRoot, "src", "router", "index.ts");
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, "src", "views"), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, "src", "router"), { recursive: true });
+      fs.writeFileSync(pagePath, "<template><button>Save</button></template>", "utf8");
+      fs.writeFileSync(routerEntry, "export const routes = []", "utf8");
+
+      mocks.parseRouterFileFromCwd.mockResolvedValue({
+        routeNameMap: new Map([["MyPage", "MyPage"]]),
+        routePathMap: new Map([["/my-page", "MyPage"]]),
+        routeMetaEntries: [{
+          componentName: "MyPage",
+          name: "MyPage",
+          path: "/my-page",
+          pathTemplate: "/my-page",
+          params: [],
+          query: [],
+        }],
+      });
+
+      const plugin = createDevProcessorPlugin({
+        elementMetadata: new Map(),
+        nativeWrappers: {},
+        optionKeyAttribute: {},
+        skipTestIdGenerationInsideComponents: [],
+        getPageDirs: () => ["src/views"],
+        getComponentDirs: () => ["src/components"],
+        getLayoutDirs: () => ["src/layouts"],
+        getViewsDir: () => "src/views",
+        getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
+        getWrapperSearchRoots: () => [],
+        projectRootRef: { current: projectRoot },
+        normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
+        basePageClassPath: path.join(projectRoot, "base-page.ts"),
+        generation: resolveGenerationSupportOptions({
+          customPomAttachments: [],
+          nameCollisionBehavior: "error",
+          testIdAttribute: "data-testid",
+          routerAwarePoms: true,
+          routerType: "vue-router",
+          routerEntry: "src/router/index.ts",
+          componentGraph: true,
+        }),
+        getResolvedRouterEntry: () => routerEntry,
+        loggerRef: {
+          current: {
+            info() {},
+            debug() {},
+            warn() {},
+          },
+        },
+      });
+
+      const devPlugin = plugin as {
+        configureServer?: (server: DevServerStub) => void | Promise<void>;
+        handleHotUpdate?: (ctx: { file: string }) => void;
+      };
+      const configureServer = devPlugin.configureServer;
+      const handleHotUpdate = devPlugin.handleHotUpdate;
+      if (!configureServer || !handleHotUpdate) {
+        throw new Error("Expected configureServer and handleHotUpdate to exist");
+      }
+
+      await configureServer(createDevServerStub());
+      await waitForCallCount(() => mocks.generateFiles.mock.calls.length >= 1);
+
+      expect(mocks.generateFiles.mock.calls[0]?.[3].routeMetaEntries).toEqual([
+        expect.objectContaining({ pathTemplate: "/my-page" }),
+      ]);
+
+      handleHotUpdate({ file: pagePath });
+      await waitForCallCount(() => mocks.generateFiles.mock.calls.length >= 2);
+
+      // Without the entries, class generation would start another introspection pass.
+      expect(mocks.generateFiles.mock.calls[1]?.[3].routeMetaEntries).toEqual([
+        expect.objectContaining({ pathTemplate: "/my-page" }),
+      ]);
+      expect(mocks.parseRouterFileFromCwd).toHaveBeenCalledTimes(1);
     }
     finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });

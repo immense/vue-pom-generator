@@ -856,6 +856,13 @@ export interface GenerateFilesOptions {
 
   routeMetaByComponent?: Record<string, RouteMeta>;
 
+  /**
+   * Route meta already read from the router entry, for callers that introspect once and
+   * generate many times. When set, `componentGraph` reuses these entries instead of
+   * starting another introspection pass.
+   */
+  routeMetaEntries?: RouterIntrospectionResult["routeMetaEntries"];
+
   /** Metadata used by the generated Node-importable POM discoverability manifest. */
   elementMetadata?: Map<string, Map<string, ElementMetadata>>;
 }
@@ -921,6 +928,7 @@ export async function generateFiles(
     componentDirs,
     layoutDirs,
     routeMetaByComponent: routeMetaByComponentOverride,
+    routeMetaEntries: routeMetaEntriesOverride,
     elementMetadata = new Map<string, Map<string, ElementMetadata>>(),
     renderCache,
   } = options;
@@ -936,14 +944,15 @@ export async function generateFiles(
     throw new Error("[vue-pom-generator] generation.vueTestUtils.outDir must differ from generation.outDir.");
   }
 
-  const routeMetaEntries = vueRouterFluentChaining && (!routeMetaByComponentOverride || componentGraph)
-    ? await introspectRouteMetaEntries(projectRoot, routerEntry, routerType, {
-      pageDirs,
-      componentDirs,
-      layoutDirs,
-      collectComponentFiles: componentGraph,
-    })
-    : [];
+  const routeMetaEntries = routeMetaEntriesOverride
+    ?? (vueRouterFluentChaining && (!routeMetaByComponentOverride || componentGraph)
+      ? await introspectRouteMetaEntries(projectRoot, routerEntry, routerType, {
+        pageDirs,
+        componentDirs,
+        layoutDirs,
+        collectComponentFiles: componentGraph,
+      })
+      : []);
   const routeMetaByComponent = routeMetaByComponentOverride
     ?? (vueRouterFluentChaining ? buildRouteMetaByComponent(routeMetaEntries) : undefined);
   const emittableComponentHierarchyMap = componentHierarchyMap;

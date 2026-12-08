@@ -126,6 +126,9 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
   // Built once in buildStart from the introspection result and reused by generation,
   // so a build does not start a second nested Vite server to read the same routes.
   let routeMetaByComponent: Record<string, RouteMeta> | undefined;
+  // Kept so `componentGraph` generation reuses this introspection instead of starting
+  // another one.
+  let routeMetaEntries: RouterIntrospectionResult["routeMetaEntries"] = [];
 
   const getViewsDirAbs = () =>
     path.isAbsolute(getViewsDir()) ? getViewsDir() : path.resolve(projectRootRef.current, getViewsDir());
@@ -229,6 +232,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         });
       }
 
+      routeMetaEntries = result.routeMetaEntries;
       routeMetaByComponent = buildRouteMetaByComponent(result.routeMetaEntries);
       const { routeNameMap, routePathMap } = result;
       setRouteNameToComponentNameMap(routeNameMap);
@@ -314,6 +318,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         routerEntry: getResolvedRouterEntry(),
         routerType,
         routeMetaByComponent,
+        routeMetaEntries,
         pageDirs: getPageDirs(),
         componentDirs: getComponentDirs(),
         layoutDirs: getLayoutDirs(),
