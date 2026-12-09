@@ -4,9 +4,10 @@ import process from "node:process";
 
 import type { PluginOption } from "vite";
 
-import { generateFiles } from "../../class-generation";
+import { buildRouteMetaByComponent, generateFiles } from "../../class-generation";
+import type { RouteMeta } from "../../class-generation";
 import type { ElementMetadata } from "../../metadata-collector";
-import { introspectNuxtPages, parseRouterFileFromCwd } from "../../router-introspection";
+import { introspectRouterForPlugins } from "./route-introspection";
 import type { IComponentDependencies, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
 import type { VuePomGeneratorLogger } from "../logger";
@@ -122,6 +123,13 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
     dataTestIdCount: 0,
   };
 
+  // Built once in buildStart from the introspection result and reused by generation,
+  // so a build does not start a second nested Vite server to read the same routes.
+  let routeMetaByComponent: Record<string, RouteMeta> | undefined;
+  // Kept so `componentGraph` generation reuses this introspection instead of starting
+  // another one.
+  let routeMetaEntries: RouterIntrospectionResult["routeMetaEntries"] = [];
+
   const getViewsDirAbs = () =>
     path.isAbsolute(getViewsDir()) ? getViewsDir() : path.resolve(projectRootRef.current, getViewsDir());
   const getPageDirsAbs = () => getPageDirs().map(dir => path.isAbsolute(dir) ? dir : path.resolve(projectRootRef.current, dir));
@@ -205,25 +213,24 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         return;
       }
 
-      let result: RouterIntrospectionResult;
+      const result = await introspectRouterForPlugins({
+        routerType,
+        projectRoot: projectRootRef.current,
+        pageDirs: getPageDirsAbs(),
+        routerEntry: getResolvedRouterEntry(),
+        moduleShims: routerModuleShims,
+        // The component graph needs the files each route renders, so ask for them now
+        // instead of introspecting a second time during generation.
+        collectComponentFiles: componentGraph,
+        componentNaming: {
+          projectRoot: projectRootRef.current,
+          viewsDirAbs: getViewsDirAbs(),
+          sourceDirs: getSourceDirs(),
+        },
+      });
 
-      if (routerType === "nuxt") {
-        result = await introspectNuxtPages(projectRootRef.current, { pageDirs: getPageDirsAbs() });
-      }
-      else {
-        const resolvedRouterEntry = getResolvedRouterEntry();
-        if (!resolvedRouterEntry)
-          throw new Error("[vue-pom-generator] router.entry is required when router introspection is enabled.");
-        result = await parseRouterFileFromCwd(resolvedRouterEntry, {
-          moduleShims: routerModuleShims,
-          componentNaming: {
-            projectRoot: projectRootRef.current,
-            viewsDirAbs: getViewsDirAbs(),
-            sourceDirs: getSourceDirs(),
-          },
-        });
-      }
-
+      routeMetaEntries = result.routeMetaEntries;
+      routeMetaByComponent = buildRouteMetaByComponent(result.routeMetaEntries);
       const { routeNameMap, routePathMap } = result;
       setRouteNameToComponentNameMap(routeNameMap);
 
@@ -307,6 +314,8 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         vueRouterFluentChaining: routerAwarePoms,
         routerEntry: getResolvedRouterEntry(),
         routerType,
+        routeMetaByComponent,
+        routeMetaEntries,
         pageDirs: getPageDirs(),
         componentDirs: getComponentDirs(),
         layoutDirs: getLayoutDirs(),

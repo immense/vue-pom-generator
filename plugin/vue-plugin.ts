@@ -410,6 +410,10 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
 
   const metadataCollectorPlugin: PluginOption = {
     name: "vue-pom-generator-metadata-collector",
+    // Builds need a pass that does not depend on the app's Vue plugin. In dev the
+    // runtime transform is installed on the resolved vue plugin, so collecting again
+    // would compile every module twice.
+    apply: "build",
     enforce: "pre",
     async transform(code, id) {
       if (!id.endsWith(".vue") || !isFileInScope(id)) return null;

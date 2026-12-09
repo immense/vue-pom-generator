@@ -8,14 +8,23 @@ import * as compilerDom from "@vue/compiler-dom";
 import { compileScript, parse as parseSfc } from "@vue/compiler-sfc";
 import type { PluginOption, ViteDevServer } from "vite";
 
-import { generateFiles } from "../../class-generation";
+import { buildRouteMetaByComponent, generateFiles } from "../../class-generation";
+import type { RouteMeta } from "../../class-generation";
 import type { ElementMetadata } from "../../metadata-collector";
-import { introspectNuxtPages, parseRouterFileFromCwd } from "../../router-introspection";
+import { introspectRouterForPlugins } from "./route-introspection";
 import { createTestIdTransform } from "../../transform";
 import { TypeScriptRenderCache } from "../../typescript-codegen";
 import type { IComponentDependencies, NativeWrappersMap, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
+import { invalidateWrapperContractForFile, resetWrapperContractCaches } from "../../wrapper-contract";
 import type { VuePomGeneratorLogger } from "../logger";
+import { VUE_POM_GENERATOR_READY_EVENT } from "../types";
+import type { CachedComponentAnalysis } from "../analysis-cache";
+import {
+  getComponentAnalysisCachePath,
+  loadComponentAnalysisCache,
+  saveComponentAnalysisCache,
+} from "../analysis-cache";
 import { isPathWithinDir, resolveComponentNameFromPath, toPosixSlashes } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 import { resolveExistingIdBehavior } from "../vue-plugin";
@@ -39,6 +48,9 @@ interface DevProcessorOptions {
   getResolvedRouterEntry: () => string | undefined;
 
   loggerRef: { current: VuePomGeneratorLogger };
+
+  /** Block `configureServer` until the initial scan and generation finish. */
+  awaitInitialGeneration?: boolean;
 }
 
 export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOption {
@@ -59,6 +71,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
     generation,
     getResolvedRouterEntry,
     loggerRef,
+    awaitInitialGeneration = false,
   } = options;
   const {
     outDir,
@@ -128,31 +141,48 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       const getPageDirsAbs = () => getPageDirs().map(dir => resolveProjectPath(dir));
 
       // Router introspection (dev-server): mirror the buildStart behavior.
-      const routerInitPromise = (async () => {
+      let routeMetaByComponent: Record<string, RouteMeta> | undefined;
+      // Kept so `componentGraph` generation reuses this introspection instead of starting
+      // another one.
+      let routeMetaEntries: RouterIntrospectionResult["routeMetaEntries"] = [];
+      // Counts invalidations so an invalidation that arrives while introspection is
+      // running is not erased by the result of that introspection.
+      let routeMetaVersion = 0;
+      let appliedRouteMetaVersion = 0;
+      const markRouteMetaStale = () => {
+        routeMetaVersion++;
+      };
+
+      const introspectRouter = async (): Promise<RouterIntrospectionResult | null> => {
         if (!routerAwarePoms) {
           setRouteNameToComponentNameMap(new Map());
           setResolveToComponentNameFn(() => null);
+          return null;
+        }
+
+        return await introspectRouterForPlugins({
+          routerType,
+          projectRoot: projectRootRef.current,
+          pageDirs: getPageDirsAbs(),
+          routerEntry: getResolvedRouterEntry(),
+          moduleShims: routerModuleShims,
+          // The component graph needs the files each route renders, so ask for them now
+          // instead of introspecting a second time during generation.
+          collectComponentFiles: componentGraph,
+          componentNaming: {
+            projectRoot: projectRootRef.current,
+            viewsDirAbs: getViewsDirAbs(),
+            sourceDirs: getSourceDirs(),
+            extraRoots: [process.cwd()],
+          },
+        });
+      };
+
+      const applyRouterResult = (result: RouterIntrospectionResult | null) => {
+        if (!result) {
+          routeMetaByComponent = undefined;
+          routeMetaEntries = [];
           return;
-        }
-
-        let result: RouterIntrospectionResult;
-
-        if (routerType === "nuxt") {
-          result = await introspectNuxtPages(projectRootRef.current, { pageDirs: getPageDirsAbs() });
-        }
-        else {
-          const resolvedRouterEntry = getResolvedRouterEntry();
-          if (!resolvedRouterEntry)
-            throw new Error("[vue-pom-generator] router.entry is required when router introspection is enabled.");
-          result = await parseRouterFileFromCwd(resolvedRouterEntry, {
-            moduleShims: routerModuleShims,
-            componentNaming: {
-              projectRoot: projectRootRef.current,
-              viewsDirAbs: getViewsDirAbs(),
-              sourceDirs: getSourceDirs(),
-              extraRoots: [process.cwd()],
-            },
-          });
         }
 
         const { routeNameMap, routePathMap } = result;
@@ -172,7 +202,28 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           }
           return null;
         });
+        routeMetaEntries = result.routeMetaEntries;
+        routeMetaByComponent = routerAwarePoms
+          ? buildRouteMetaByComponent(result.routeMetaEntries)
+          : undefined;
+      };
+
+      const routerInitPromise = (async () => {
+        applyRouterResult(await introspectRouter());
       })();
+
+      // Generation reuses the introspection result instead of starting another Vite
+      // SSR server. Route definitions only change with non-SFC modules (or, in Nuxt,
+      // with page files), so a save of a component does not invalidate it.
+      const ensureRouteMeta = async () => {
+        if (appliedRouteMetaVersion === routeMetaVersion)
+          return;
+        // Record the version being read: if an invalidation arrives while the router
+        // files are being introspected, the mismatch keeps the next generation stale.
+        const versionBeingApplied = routeMetaVersion;
+        applyRouterResult(await introspectRouter());
+        appliedRouteMetaVersion = versionBeingApplied;
+      };
 
       const logInfo = (message: string) => loggerRef.current.info(message);
       const logDebug = (message: string) => loggerRef.current.debug(message);
@@ -181,16 +232,14 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
       const formatMs = (ms: number) => `${ms.toFixed(1)}ms`;
 
-      const extractTemplateFromSfc = (source: string, filename?: string): string => {
-        const { descriptor } = parseSfc(source, {
-          filename: filename ?? "anonymous.vue",
-        });
-        return descriptor.template?.content ?? "";
-      };
+      // Module extensions that can define routes (as opposed to `.vue` templates).
+      const routeDefinitionExtensions = new Set([".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"]);
 
-      const getScriptInfo = (source: string, filename: string): { bindings?: BindingMetadata; isScriptSetup: boolean } => {
+      const getScriptInfo = (
+        descriptor: ReturnType<typeof parseSfc>["descriptor"],
+        filename: string,
+      ): { bindings?: BindingMetadata; isScriptSetup: boolean } => {
         try {
-          const { descriptor } = parseSfc(source, { filename });
           if (!descriptor.script && !descriptor.scriptSetup)
             return { bindings: undefined, isScriptSetup: false };
           const scriptBlock = compileScript(descriptor, { id: toPosixSlashes(filename) });
@@ -229,6 +278,47 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         }
         return out;
       };
+
+      // Wrapper SFCs outside the scanned source dirs still decide which methods a
+      // component generates, so their state is part of the analysis cache key.
+      const computeWrapperFingerprint = (sourceRoots: string[]): string => {
+        const parts: string[] = [];
+        const wrapperRoots = Array.from(new Set(
+          getWrapperSearchRoots().map(root => path.resolve(resolveProjectPath(root))),
+        )).sort();
+
+        for (const root of wrapperRoots) {
+          if (!fs.existsSync(root))
+            continue;
+
+          for (const filePath of walkFilesRecursive(root)) {
+            if (sourceRoots.some(sourceRoot => isPathWithinDir(filePath, sourceRoot)))
+              continue;
+
+            const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+            if (!stat?.isFile())
+              continue;
+
+            parts.push(`${path.relative(projectRootRef.current, filePath)}:${stat.mtimeMs}:${stat.size}`);
+          }
+        }
+
+        return parts.sort().join("|");
+      };
+
+      // The cached dependencies were produced with the transform options below, so a
+      // change to any of them must discard the cache even when no file was edited.
+      const computeAnalysisOptionsFingerprint = () => JSON.stringify({
+        viewsDir: getViewsDirAbs(),
+        sourceDirs: getSourceDirs(),
+        testIdAttribute,
+        existingIdBehavior,
+        nameCollisionBehavior,
+        missingSemanticNameBehavior,
+        skipTestIdGenerationInsideComponents,
+        optionKeyAttribute,
+        nativeWrappers,
+      });
 
       // Build a complete snapshot once, then incrementally update on each changed .vue.
       let snapshotHierarchy = new Map<string, IComponentDependencies>();
@@ -283,7 +373,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           return { componentName, ms: performance.now() - started, compiled: false };
         }
 
-        const template = extractTemplateFromSfc(sfc, absolutePath);
+        // One parse per file: the template and the script bindings both come from it.
+        const { descriptor } = parseSfc(sfc, { filename: absolutePath });
+        const template = descriptor.template?.content ?? "";
         if (!template.trim()) {
           targetVuePathMap.set(componentName, absolutePath);
           targetHierarchy.set(componentName, createEmptyComponentDependencies(absolutePath));
@@ -296,7 +388,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         // For <script setup> components, the Vue plugin compiles templates
         // in inline mode, which keeps identifiers as-is instead of adding
         // a $setup. prefix. We mirror that here.
-        const { bindings: bindingMetadata, isScriptSetup } = getScriptInfo(sfc, absolutePath);
+        const { bindings: bindingMetadata, isScriptSetup } = getScriptInfo(descriptor, absolutePath);
 
         const provisionalHierarchy = new Map<string, IComponentDependencies>();
         const provisionalKeyRegistry = new Map<string, string>();
@@ -345,27 +437,76 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         return { componentName, ms: performance.now() - started, compiled: true };
       };
 
-      const fullRebuildSnapshotFromFilesystem = (logLabel: string) => {
+      const fullRebuildSnapshotFromFilesystem = async (logLabel: string) => {
         const t0 = performance.now();
+        // Directory contents drive wrapper path resolution; a fresh scan cannot trust per-file lookups.
+        resetWrapperContractCaches();
         const nextHierarchy = new Map<string, IComponentDependencies>();
         const nextVuePathMap = new Map<string, string>();
         filePathToComponentName.clear();
 
-        let totalVueFiles = 0;
-        let compiledCount = 0;
-
-        for (const absDir of getSourceDirRoots()) {
+        const sourceRoots = getSourceDirRoots();
+        const files: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
+        for (const absDir of sourceRoots) {
           if (!fs.existsSync(absDir))
             continue;
 
-          const vueFiles = walkFilesRecursive(absDir);
-          totalVueFiles += vueFiles.length;
+          for (const filePath of walkFilesRecursive(absDir)) {
+            const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+            if (stat?.isFile())
+              files.push({ filePath, mtimeMs: stat.mtimeMs, size: stat.size });
+          }
+        }
 
-          for (const file of vueFiles) {
-            const res = compileVueFileIntoSnapshot(file, nextHierarchy, nextVuePathMap);
+        const totalVueFiles = files.length;
+        const cachePath = getComponentAnalysisCachePath(projectRootRef.current);
+        const cacheFingerprint = `${computeWrapperFingerprint(sourceRoots)}|options=${computeAnalysisOptionsFingerprint()}`;
+        const warnCache = (message: string) => loggerRef.current.warn(message);
+        const cached = loadComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, warnCache);
+        // Any added, removed or edited file invalidates the whole snapshot: a change to a
+        // wrapper changes the methods generated for the components that use it.
+        const cacheIsCurrent = !!cached
+          && cached.size === files.length
+          && files.every(file => {
+            const entry = cached.get(file.filePath);
+            return !!entry
+              && entry.mtimeMs === file.mtimeMs
+              && entry.size === file.size
+              && path.resolve(entry.dependencies.filePath) === path.resolve(file.filePath);
+          });
+
+        let compiledCount = 0;
+        if (cacheIsCurrent && cached) {
+          for (const file of files) {
+            const entry = cached.get(file.filePath)!;
+            filePathToComponentName.set(path.resolve(file.filePath), entry.componentName);
+            nextHierarchy.set(entry.componentName, entry.dependencies);
+            nextVuePathMap.set(entry.componentName, entry.dependencies.filePath);
+          }
+        }
+        else {
+          const nextCache = new Map<string, CachedComponentAnalysis>();
+          for (const [index, file] of files.entries()) {
+            const res = compileVueFileIntoSnapshot(file.filePath, nextHierarchy, nextVuePathMap);
             if (res.compiled)
               compiledCount++;
+            const dependencies = nextHierarchy.get(res.componentName);
+            if (dependencies) {
+              nextCache.set(file.filePath, {
+                componentName: res.componentName,
+                mtimeMs: file.mtimeMs,
+                size: file.size,
+                dependencies,
+              });
+            }
+            // Let the event loop run so the server can start listening and answer requests
+            // while the scan continues. Compiling one file is fast; yielding every so often
+            // keeps startup responsive without adding meaningful overhead.
+            if ((index + 1) % 25 === 0) {
+              await new Promise(resolve => setImmediate(resolve));
+            }
           }
+          saveComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, nextCache, warnCache);
         }
 
         snapshotHierarchy = nextHierarchy;
@@ -373,7 +514,8 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
         const t1 = performance.now();
         logInfo(`scan(${logLabel}): found ${totalVueFiles} .vue files in ${getSourceDirs().join(", ")}`);
-        logInfo(`compile(${logLabel}): ${compiledCount}/${totalVueFiles} files in ${formatMs(t1 - t0)} (components=${snapshotHierarchy.size})`);
+        const cacheState = cacheIsCurrent ? " (cache hit)" : "";
+        logInfo(`compile(${logLabel}): ${compiledCount}/${totalVueFiles} files in ${formatMs(t1 - t0)} (components=${snapshotHierarchy.size})${cacheState}`);
       };
 
       const generateAggregatedFromSnapshot = async (logLabel: string) => {
@@ -401,6 +543,8 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           vueRouterFluentChaining: routerAwarePoms,
           routerEntry: getResolvedRouterEntry(),
           routerType,
+          routeMetaByComponent,
+          routeMetaEntries,
           elementMetadata,
         });
         const t1 = performance.now();
@@ -413,22 +557,47 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       const pendingDeletedComponents = new Set<string>();
       let regenerationSequence: Promise<void> = Promise.resolve();
 
+      const logGenerationFailure = (reason: string, failure: Error | string) => {
+        const detail = typeof failure === "string" ? failure : failure.stack ?? failure.message;
+        server.config.logger.error(`[vue-pom-generator] dev generation failed during ${reason}: ${detail}`);
+      };
+
       const initialBuildPromise = (async () => {
         const t0 = performance.now();
         await routerInitPromise;
-        fullRebuildSnapshotFromFilesystem("startup");
+        await fullRebuildSnapshotFromFilesystem("startup");
         await generateAggregatedFromSnapshot("startup");
         const t1 = performance.now();
         logInfo(`startup total: ${formatMs(t1 - t0)}`);
       })();
 
-      const logGenerationError = (reason: string, message: string) => {
-        server.config.logger.error(`[vue-pom-generator] dev generation failed during ${reason}: ${message}`);
-      };
+      // Resolves to null on success, or to the error that ended the startup build. Every
+      // consumer awaits this instead of the raw promise, so one startup failure cannot
+      // rethrow into the watcher handlers or be reported as an unhandled rejection.
+      const initialBuildSettled: Promise<Error | null> = initialBuildPromise.then(
+        () => null,
+        (error) => {
+          logGenerationFailure("startup", error instanceof Error ? error : String(error));
+          loggerRef.current.warn(
+            "[vue-pom-generator] Saving a component will not regenerate the POM files until the dev server restarts, because the first generation failed.",
+          );
+          return error instanceof Error ? error : new Error(String(error));
+        },
+      );
 
       const regenerateFromPending = async (reason: string) => {
         const t0 = performance.now();
-        await initialBuildPromise;
+        const startupFailure = await initialBuildSettled;
+        if (startupFailure) {
+          // The in-memory snapshot may be incomplete, so regenerating now could write
+          // fewer POM members than the project has. Queue entries are dropped because
+          // they cannot be applied until the server restarts.
+          logDebug(`skipped(${reason}): startup generation failed earlier`);
+          pendingChangedVueFiles.clear();
+          pendingDeletedComponents.clear();
+          return null;
+        }
+        await ensureRouteMeta();
 
         const nextHierarchy = new Map(snapshotHierarchy);
         const nextVuePathMap = new Map(snapshotVuePathMap);
@@ -489,6 +658,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       ]);
 
       scheduleVueFileRegenLocal = (filePath: string, source: "hmr" | "fs") => {
+        // A wrapper contract is derived from the SFC source, so a changed file must not
+        // serve a cached contract to the next compilation or generation pass.
+        invalidateWrapperContractForFile(filePath);
         pendingChangedVueFiles.add(filePath);
         logDebug(`queued(${source}): files=${pendingChangedVueFiles.size} deleted=${pendingDeletedComponents.size}`);
         scheduleAggregatedRegen();
@@ -508,15 +680,17 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
             }
             maxWaitTimer = null;
             void enqueueRegeneration("max-wait")
-              .then(({ files, deletedCount, compileMs, preGenerateMs, generateMs, totalMs }) => {
+              .then((result) => {
+                if (!result)
+                  return;
+                const { files, deletedCount, compileMs, preGenerateMs, generateMs, totalMs } = result;
                 logInfo(
                   `max-wait: files=${files.length} deleted=${deletedCount} `
                   + `compile=${formatMs(compileMs)} wall=${formatMs(preGenerateMs)} gen=${formatMs(generateMs)} total=${formatMs(totalMs)}`,
                 );
               })
               .catch((error) => {
-                const message = error instanceof Error ? error.message : String(error);
-                logGenerationError("max-wait", message);
+                logGenerationFailure("max-wait", error instanceof Error ? error : String(error));
               });
           }, MAX_WAIT_MS);
         }
@@ -538,7 +712,10 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
           const reason = pendingChangedVueFiles.size || pendingDeletedComponents.size ? "batched" : "noop";
           void enqueueRegeneration(reason)
-            .then(({ files, deletedCount, compileMs, preGenerateMs, generateMs, totalMs }) => {
+            .then((result) => {
+              if (!result)
+                return;
+              const { files, deletedCount, compileMs, preGenerateMs, generateMs, totalMs } = result;
               if (files.length || deletedCount) {
                 logInfo(
                   `batched: files=${files.length} deleted=${deletedCount} `
@@ -547,8 +724,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
               }
             })
             .catch((error) => {
-              const message = error instanceof Error ? error.message : String(error);
-              logGenerationError(reason, message);
+              logGenerationFailure(reason, error instanceof Error ? error : String(error));
             });
         }, 75);
       }
@@ -568,6 +744,16 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         if (changedAbsPosix.includes("/vite-plugins/vue-pom-generator/")) {
           void server.restart();
         }
+
+        // Route definitions live in modules, not in SFC templates. When one changes,
+        // re-introspect once before the next generation instead of on every save.
+        const changedExtension = path.extname(changedAbsPosix);
+        if (
+          !changedAbsPosix.includes("/node_modules/")
+          && routeDefinitionExtensions.has(changedExtension)
+        ) {
+          markRouteMetaStale();
+        }
       });
 
       server.watcher.on("add", (p) => {
@@ -580,7 +766,12 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           return;
 
         void (async () => {
-          await initialBuildPromise;
+          await initialBuildSettled;
+          // A new file can satisfy a lookup that previously resolved to nothing.
+          resetWrapperContractCaches();
+          // Nuxt routes are derived from page files, so a new page changes them.
+          if (routerType === "nuxt")
+            markRouteMetaStale();
           pendingChangedVueFiles.add(p);
           scheduleAggregatedRegen();
         })();
@@ -596,7 +787,10 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           return;
 
         void (async () => {
-          await initialBuildPromise;
+          await initialBuildSettled;
+          resetWrapperContractCaches();
+          if (routerType === "nuxt")
+            markRouteMetaStale();
           const absolutePath = path.resolve(p);
           const componentName = getComponentNameForFile(absolutePath);
           filePathToComponentName.delete(absolutePath);
@@ -609,7 +803,40 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         // The initial snapshot build/generate is started immediately above.
       }, 250);
 
-      await initialBuildPromise;
+      const reportInitialGeneration = () => {
+        server.ws.send({
+          type: "custom",
+          event: VUE_POM_GENERATOR_READY_EVENT,
+          data: { components: snapshotHierarchy.size },
+        });
+      };
+
+      // Startup introspection is awaited before this server starts listening, so route
+      // metadata is applied before the app can load. Regenerations after startup call
+      // `ensureRouteMeta`, which introspects again only when a router module changed; the
+      // internal server it creates is middleware-only with HMR and the WebSocket
+      // disabled, so it never opens a port of its own.
+      //
+      // A failure is reported once by `initialBuildSettled`, which wraps the same
+      // introspection and the generation that depends on it. Awaiting the raw promise
+      // here would throw out of this hook and stop Vite in both modes; blocking mode
+      // already rethrows the same error below, and the default mode logs it and keeps
+      // serving.
+      await routerInitPromise.catch(() => undefined);
+
+      if (awaitInitialGeneration) {
+        const startupFailure = await initialBuildSettled;
+        if (startupFailure)
+          throw startupFailure;
+        reportInitialGeneration();
+        return;
+      }
+
+      // Default: let Vite finish starting so the app can load while generation runs.
+      void initialBuildSettled.then((startupFailure) => {
+        if (!startupFailure)
+          reportInitialGeneration();
+      });
     },
   } satisfies PluginOption;
 }

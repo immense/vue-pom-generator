@@ -15,9 +15,8 @@ import * as compilerDom from "@vue/compiler-dom";
 import type { HmrContext, ViteDevServer } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateFiles } from "../class-generation";
-import { resolveGenerationSupportOptions, type ResolvedGenerationSupportOptions } from "../plugin/resolved-generation-options";
-import { createDevProcessorPlugin } from "../plugin/internal/dev-plugin";
 import type { IComponentDependencies } from "../utils";
+import { makeDevPlugin, type DevPluginOverrides } from "./helpers/dev-plugin";
 import { asSinglePlugin, hookFn } from "./helpers/typed-mocks";
 
 // Mock generateFiles so the dev plugin doesn't try to write real files
@@ -42,6 +41,9 @@ interface DevServerStub {
     };
   };
   restart: ReturnType<typeof vi.fn>;
+  ws: {
+    send: ReturnType<typeof vi.fn>;
+  };
 }
 
 function createDevServerStub(): DevServerStub {
@@ -56,6 +58,9 @@ function createDevServerStub(): DevServerStub {
       },
     },
     restart: vi.fn(),
+    ws: {
+      send: vi.fn(),
+    },
   };
 }
 
@@ -84,62 +89,6 @@ function createTmpProjectWithSfc(
     projectRoot,
     cleanup: () => fs.rmSync(projectRoot, { recursive: true, force: true }),
   };
-}
-
-/**
- * Per-test overrides for {@link makeDevPlugin}. Mirrors the shape of the dev
- * plugin's options (`Parameters<typeof createDevProcessorPlugin>[0]`) but with
- * `generation` relaxed to a partial (merged on top of defaults) and a
- * convenience `existingIdBehavior` that forwards into `generation`.
- */
-type DevProcessorOptions = Parameters<typeof createDevProcessorPlugin>[0];
-
-interface DevPluginOverrides extends Partial<Omit<DevProcessorOptions, "generation">> {
-  generation?: Partial<ResolvedGenerationSupportOptions>;
-  existingIdBehavior?: ResolvedGenerationSupportOptions["existingIdBehavior"];
-}
-
-function makeDevPlugin(
-  projectRoot: string,
-  overrides?: DevPluginOverrides,
-) {
-  const basePageClassPath = path.join(projectRoot, "base-page.ts");
-  const {
-    generation: generationOverrides,
-    existingIdBehavior: existingIdBehaviorOverride,
-    ...overrideEntries
-  } = overrides ?? {};
-  return createDevProcessorPlugin({
-    nativeWrappers: {},
-    optionKeyAttribute: {},
-    skipTestIdGenerationInsideComponents: [],
-    getPageDirs: () => ["src/views"],
-    getComponentDirs: () => ["src/components"],
-    getLayoutDirs: () => ["src/layouts"],
-    getViewsDir: () => "src/views",
-    getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-    getWrapperSearchRoots: () => [],
-    projectRootRef: { current: projectRoot },
-    normalizedBasePagePath: path.posix.normalize(basePageClassPath),
-    basePageClassPath,
-    generation: resolveGenerationSupportOptions({
-      customPomAttachments: [],
-      nameCollisionBehavior: "error",
-      existingIdBehavior: existingIdBehaviorOverride,
-      testIdAttribute: "data-testid",
-      routerAwarePoms: false,
-      ...generationOverrides,
-    }),
-    getResolvedRouterEntry: () => undefined,
-    loggerRef: {
-      current: {
-        info() {},
-        debug() {},
-        warn() {},
-      },
-    },
-    ...overrideEntries,
-  } as DevProcessorOptions);
 }
 
 /**

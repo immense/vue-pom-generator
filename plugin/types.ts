@@ -2,6 +2,15 @@ import type { Options as VuePluginOptions } from "@vitejs/plugin-vue";
 import type { NativeWrappersMap } from "../utils";
 
 export type ExistingIdBehavior = "preserve" | "overwrite" | "error";
+
+/**
+ * Name of the custom WebSocket event the dev server sends once the initial generation
+ * finishes. Its data is `{ components: number }`. The event is documented on
+ * `dev.awaitInitialGeneration` and asserted in the dev plugin tests, so all three refer
+ * to this constant instead of repeating the string.
+ */
+export const VUE_POM_GENERATOR_READY_EVENT = "vue-pom-generator:ready";
+
 export interface ExistingIdBehaviorByComponent {
   /** Behavior used for every component not named in `components`. */
   default: ExistingIdBehavior;
@@ -117,6 +126,33 @@ export interface VuePomGeneratorPluginOptions {
    * Optional runtime metadata features.
    */
   runtime?: VuePomGeneratorRuntimeOptions;
+
+  /**
+   * Dev-server behaviour.
+   */
+  dev?: {
+    /**
+     * Wait for the initial scan and generation before the dev server answers requests.
+     *
+     * The default is `false`: the server starts as soon as route introspection finishes,
+     * and the scan plus first generation run in the background. Set this to `true` when
+     * the app imports generated files during startup and cannot tolerate those files
+     * appearing a moment later.
+     *
+     * In both modes the dev server sends the custom WebSocket event named by
+     * `VUE_POM_GENERATOR_READY_EVENT` once the initial generation finishes. The event
+     * data is `{ components: number }`, the number of components in the generated
+     * snapshot. The event is not sent when the initial generation fails; the failure is
+     * logged through the dev server's logger instead.
+     *
+     * A failed initial generation is reported differently in each mode. In the default
+     * mode it is logged and the dev server keeps serving, and later saves are skipped
+     * until a restart. With `awaitInitialGeneration: true` the same error is thrown out of
+     * the plugin's `configureServer` hook, so Vite startup fails and you see the error in
+     * the terminal instead of a half-generated project.
+     */
+    awaitInitialGeneration?: boolean;
+  };
 
   /**
    * Logging configuration for the generator plugins.

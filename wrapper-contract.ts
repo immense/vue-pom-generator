@@ -94,6 +94,24 @@ type FunctionLike = FunctionDeclaration | FunctionExpression | ArrowFunctionExpr
 
 const indexedVueSfcPathsByRoots = new Map<string, Map<string, string[]>>();
 const resolvedSfcPathByLookup = new Map<string, string | null>();
+const normalizedWrapperSearchRootsByKey = new Map<string, string[]>();
+
+interface CachedWrapperContract {
+  mtimeMs: number;
+  size: number;
+  contract: WrapperContract;
+  /**
+   * Every other wrapper this contract depends on, transitively. A wrapper's role can
+   * come from a nested wrapper, so changing that nested file must drop this entry too.
+   */
+  nestedFilePaths: Set<string>;
+}
+
+// Analysis parses a wrapper SFC and its nested wrappers. A transform instance only
+// lives for one compiled file, so without a process-wide cache the same wrapper is
+// re-read and re-parsed once per usage in every file. Keyed by file and attribute,
+// because the instance-contract pass analyzes the same file for a different attribute.
+const wrapperContractsByFilePath = new Map<string, CachedWrapperContract>();
 
 function isAsciiUppercaseLetterCode(code: number): boolean {
   return code >= 65 && code <= 90;
@@ -160,6 +178,73 @@ export function normalizeWrapperSearchRoots(wrapperSearchRoots: string[]): strin
 
 function buildSearchRootsKey(searchRoots: string[]): string {
   return searchRoots.join("\n");
+}
+
+/**
+ * Root normalization stats and realpaths every search root. Resolvers call it per
+ * component tag, so memoize it by the requested root list.
+ */
+function getNormalizedWrapperSearchRoots(wrapperSearchRoots: string[]): string[] {
+  const key = buildSearchRootsKey(wrapperSearchRoots);
+  const cached = normalizedWrapperSearchRootsByKey.get(key);
+  if (cached) {
+    return cached;
+  }
+  const normalized = normalizeWrapperSearchRoots(wrapperSearchRoots);
+  normalizedWrapperSearchRootsByKey.set(key, normalized);
+  return normalized;
+}
+
+function wrapperContractCacheKey(filePath: string, testIdAttribute: string): string {
+  return `${filePath}\0${testIdAttribute}`;
+}
+
+function readCachedWrapperContract(
+  filePath: string,
+  testIdAttribute: string,
+  stat: fs.Stats,
+): CachedWrapperContract | undefined {
+  const key = wrapperContractCacheKey(filePath, testIdAttribute);
+  const cached = wrapperContractsByFilePath.get(key);
+  if (!cached) {
+    return undefined;
+  }
+  if (stat.mtimeMs !== cached.mtimeMs || stat.size !== cached.size) {
+    wrapperContractsByFilePath.delete(key);
+    return undefined;
+  }
+  return cached;
+}
+
+function writeCachedWrapperContract(
+  filePath: string,
+  testIdAttribute: string,
+  stat: fs.Stats,
+  contract: WrapperContract,
+  nestedFilePaths: Set<string>,
+): void {
+  wrapperContractsByFilePath.set(wrapperContractCacheKey(filePath, testIdAttribute), {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    contract,
+    nestedFilePaths,
+  });
+}
+
+/**
+ * Drop the contracts derived from one file: its own entry plus every cached contract
+ * that resolved it as a nested wrapper, because that contract's roles may have come
+ * from this file. Adding, removing, or renaming files also invalidates path lookups,
+ * so structural changes use `resetWrapperContractCaches`.
+ */
+export function invalidateWrapperContractForFile(filePath: string): void {
+  const target = path.normalize(filePath);
+  const prefix = `${target}\0`;
+  for (const [key, entry] of wrapperContractsByFilePath) {
+    if (key.startsWith(prefix) || entry.nestedFilePaths.has(target)) {
+      wrapperContractsByFilePath.delete(key);
+    }
+  }
 }
 
 export function buildVueSfcPathIndex(searchRoots: string[]): Map<string, string[]> {
@@ -235,7 +320,7 @@ export function resolveSfcPathForTag(
   wrapperSearchRoots: string[] = [],
 ): string | null {
   const registeredPath = vueFilesPathMap?.get(tag);
-  const normalizedSearchRoots = normalizeWrapperSearchRoots(wrapperSearchRoots);
+  const normalizedSearchRoots = getNormalizedWrapperSearchRoots(wrapperSearchRoots);
   const lookupKey = `${tag}\n${registeredPath ?? ""}\n${buildSearchRootsKey(normalizedSearchRoots)}`;
   if (resolvedSfcPathByLookup.has(lookupKey)) {
     return resolvedSfcPathByLookup.get(lookupKey) ?? null;
@@ -962,11 +1047,12 @@ export function analyzeWrapperContractFromSfc(options: AnalyzeWrapperContractFro
 }
 
 export function resolveWrapperContractForTag(options: ResolveWrapperContractForTagOptions): WrapperContract | null {
-  const normalizedSearchRoots = normalizeWrapperSearchRoots(options.wrapperSearchRoots ?? []);
-  const memo = new Map<string, WrapperContract | null>();
+  const normalizedSearchRoots = getNormalizedWrapperSearchRoots(options.wrapperSearchRoots ?? []);
   const resolving = new Set<string>();
 
-  const resolveTag = (tag: string): WrapperContract | null => {
+  // `nestedFilePaths` collects every wrapper this resolution depended on, transitively,
+  // so a later change to one of them can drop the passengers that baked it in.
+  const resolveTag = (tag: string, nestedFilePaths?: Set<string>): WrapperContract | null => {
     const first = tag.charCodeAt(0);
     if (!isAsciiUppercaseLetterCode(first) && !tag.includes("-")) {
       return null;
@@ -976,24 +1062,41 @@ export function resolveWrapperContractForTag(options: ResolveWrapperContractForT
       return null;
     }
     const normalizedPath = path.normalize(filePath);
-    if (memo.has(normalizedPath)) {
-      return memo.get(normalizedPath) ?? null;
-    }
+    nestedFilePaths?.add(normalizedPath);
     if (resolving.has(normalizedPath)) {
       return null;
+    }
+
+    const stat = fs.statSync(normalizedPath);
+    const cached = readCachedWrapperContract(normalizedPath, options.testIdAttribute, stat);
+    if (cached !== undefined) {
+      for (const nestedPath of cached.nestedFilePaths) {
+        nestedFilePaths?.add(nestedPath);
+      }
+      return cached.contract;
     }
 
     const source = fs.readFileSync(normalizedPath, "utf8");
 
     resolving.add(normalizedPath);
     try {
+      const contractNestedFilePaths = new Set<string>();
       const contract = analyzeWrapperContractFromSfc({
         filePath: normalizedPath,
         source,
         testIdAttribute: options.testIdAttribute,
-        resolveNestedContract: resolveTag,
+        resolveNestedContract: (nestedTag: string) => resolveTag(nestedTag, contractNestedFilePaths),
       });
-      memo.set(normalizedPath, contract);
+      writeCachedWrapperContract(
+        normalizedPath,
+        options.testIdAttribute,
+        stat,
+        contract,
+        contractNestedFilePaths,
+      );
+      for (const nestedPath of contractNestedFilePaths) {
+        nestedFilePaths?.add(nestedPath);
+      }
       return contract;
     }
     finally {
@@ -1007,4 +1110,6 @@ export function resolveWrapperContractForTag(options: ResolveWrapperContractForT
 export function resetWrapperContractCaches(): void {
   indexedVueSfcPathsByRoots.clear();
   resolvedSfcPathByLookup.clear();
+  normalizedWrapperSearchRootsByKey.clear();
+  wrapperContractsByFilePath.clear();
 }

@@ -63,6 +63,7 @@
     "test:playwright": "playwright test --config playwright.config.ts",
     "test:coverage": "vitest run --coverage",
     "smoke:pack": "node ./scripts/packed-smoke-check.mjs",
+    "bench:startup": "node ./scripts/bench-startup.mjs",
     "typecheck": "node -e \"process.argv = ['node','tsc',...process.argv.slice(1)]; require('typescript/bin/tsc')\" -- -p tsconfig.json --noEmit",
     "prepare": "simple-git-hooks",
     "prepublishOnly": "npm run build"
