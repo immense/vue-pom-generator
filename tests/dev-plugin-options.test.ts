@@ -594,34 +594,15 @@ describe("dev processor option plumbing", () => {
 
       const compilePhaseMessage = async (testIdAttribute: string) => {
         const infos: string[] = [];
-        const plugin = createDevProcessorPlugin({
-          elementMetadata: new Map(),
-          nativeWrappers: {},
-          optionKeyAttribute: {},
-          skipTestIdGenerationInsideComponents: [],
-          getPageDirs: () => ["src/views"],
-          getComponentDirs: () => ["src/components"],
-          getLayoutDirs: () => ["src/layouts"],
-          getViewsDir: () => "src/views",
-          getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-          getWrapperSearchRoots: () => [],
-          projectRootRef: { current: projectRoot },
-          normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-          basePageClassPath: path.join(projectRoot, "base-page.ts"),
-          generation: resolveGenerationSupportOptions({
-            customPomAttachments: [],
-            nameCollisionBehavior: "error",
-            testIdAttribute,
-            routerAwarePoms: false,
-          }),
-          getResolvedRouterEntry: () => undefined,
-          loggerRef: {
-            current: {
-              info: (message: string) => infos.push(message),
-              debug() {},
-              warn() {},
-            },
-          },
+        const plugin = makeDevPlugin(projectRoot, {
+        generation: { testIdAttribute },
+        loggerRef: {
+        current: {
+        info: (message: string) => infos.push(message),
+        debug() {},
+        warn() {},
+        },
+        },
         });
 
         const configureServer = (plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> }).configureServer;
@@ -660,34 +641,15 @@ describe("dev processor option plumbing", () => {
 
       const compilePhaseMessage = async () => {
         const infos: string[] = [];
-        const plugin = createDevProcessorPlugin({
-          elementMetadata: new Map(),
-          nativeWrappers: {},
-          optionKeyAttribute: {},
-          skipTestIdGenerationInsideComponents: [],
-          getPageDirs: () => ["src/views"],
-          getComponentDirs: () => ["src/components"],
-          getLayoutDirs: () => ["src/layouts"],
-          getViewsDir: () => "src/views",
-          getSourceDirs: () => ["src/views", "src/components", "src/layouts"],
-          getWrapperSearchRoots: () => [wrapperDir],
-          projectRootRef: { current: projectRoot },
-          normalizedBasePagePath: path.posix.normalize(path.join(projectRoot, "base-page.ts")),
-          basePageClassPath: path.join(projectRoot, "base-page.ts"),
-          generation: resolveGenerationSupportOptions({
-            customPomAttachments: [],
-            nameCollisionBehavior: "error",
-            testIdAttribute: "data-testid",
-            routerAwarePoms: false,
-          }),
-          getResolvedRouterEntry: () => undefined,
-          loggerRef: {
-            current: {
-              info: (message: string) => infos.push(message),
-              debug() {},
-              warn() {},
-            },
-          },
+        const plugin = makeDevPlugin(projectRoot, {
+        getWrapperSearchRoots: () => [wrapperDir],
+        loggerRef: {
+        current: {
+        info: (message: string) => infos.push(message),
+        debug() {},
+        warn() {},
+        },
+        },
         });
 
         const configureServer = (plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> }).configureServer;
@@ -708,6 +670,132 @@ describe("dev processor option plumbing", () => {
       fs.utimesSync(wrapperPath, later, later);
 
       expect(await compilePhaseMessage()).not.toContain("cache hit");
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves configureServer while the initial generation is still running", async () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-generator-dev-background-"));
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, "src", "views"), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, "src", "views", "MyPage.vue"),
+        "<template><button>Save</button></template>",
+        "utf8",
+      );
+
+      let releaseGeneration: (() => void) | null = null;
+      mocks.generateFiles.mockImplementationOnce(async (..._args: GenerateFilesCall) => {
+        await new Promise<void>((resolve) => {
+          releaseGeneration = resolve;
+        });
+      });
+
+      const plugin = makeDevPlugin(projectRoot, { awaitInitialGeneration: false });
+
+      const configureServer = (plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> }).configureServer;
+      if (!configureServer) {
+        throw new Error("Expected configureServer to exist");
+      }
+
+      const server = createDevServerStub();
+      let cancelRaceTimer: (() => void) | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve(configureServer(server)),
+          new Promise<never>((_resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error("configureServer waited for the initial generation")),
+              2000,
+            );
+            cancelRaceTimer = () => clearTimeout(timer);
+          }),
+        ]);
+      }
+      finally {
+        cancelRaceTimer?.();
+      }
+      expect(mocks.generateFiles).toHaveBeenCalledTimes(1);
+      expect(server.ws.send).not.toHaveBeenCalled();
+      expect(releaseGeneration).toBeTypeOf("function");
+
+      releaseGeneration!();
+      await waitForCallCount(() => server.ws.send.mock.calls.length > 0);
+
+      expect(server.ws.send).toHaveBeenCalledWith({
+        type: "custom",
+        event: "vue-pom-generator:ready",
+        data: { components: 1 },
+      });
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("logs a startup failure instead of rejecting the hook in the default mode", async () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-generator-dev-background-fail-"));
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, "src", "views"), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, "src", "views", "MyPage.vue"),
+        "<template><button>Save</button></template>",
+        "utf8",
+      );
+
+      mocks.generateFiles.mockRejectedValueOnce(new Error("POM member-name collision"));
+
+      const debugs: string[] = [];
+      const warn = vi.fn();
+
+      const plugin = makeDevPlugin(projectRoot, {
+        awaitInitialGeneration: false,
+        loggerRef: {
+          current: {
+            info() {},
+            debug: (message: string) => debugs.push(message),
+            warn,
+          },
+        },
+      });
+
+      const devPlugin = plugin as {
+        configureServer?: (server: DevServerStub) => void | Promise<void>;
+        handleHotUpdate?: (ctx: { file: string }) => void;
+      };
+      const configureServer = devPlugin.configureServer;
+      const handleHotUpdate = devPlugin.handleHotUpdate;
+      if (!configureServer || !handleHotUpdate) {
+        throw new Error("Expected configureServer and handleHotUpdate to exist");
+      }
+
+      const server = createDevServerStub();
+      await configureServer(server);
+      await waitForCallCount(() => server.config.logger.error.mock.calls.length > 0);
+
+      const logged = server.config.logger.error.mock.calls[0]?.[0] as string;
+      expect(logged).toContain("dev generation failed during startup");
+      expect(logged).toContain("POM member-name collision");
+      expect(server.ws.send).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("will not regenerate the POM files until the dev server restarts"));
+
+      // A save after a failed startup must not regenerate from an incomplete snapshot,
+      // and the queued file must not stay in the pending set.
+      const pagePath = path.join(projectRoot, "src", "views", "MyPage.vue");
+      const queuedMessages = () => debugs.filter(message => message.startsWith("queued(hmr)"));
+
+      handleHotUpdate({ file: pagePath });
+      await waitForCallCount(() => debugs.some(message => message.startsWith("skipped(")));
+
+      handleHotUpdate({ file: pagePath });
+      await waitForCallCount(() => queuedMessages().length >= 2);
+
+      expect(queuedMessages().at(-1)).toBe("queued(hmr): files=1 deleted=0");
+      expect(mocks.generateFiles).toHaveBeenCalledTimes(1);
     }
     finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });

@@ -485,7 +485,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         }
         else {
           const nextCache = new Map<string, CachedComponentAnalysis>();
-          for (const file of files) {
+          for (const [index, file] of files.entries()) {
             const res = compileVueFileIntoSnapshot(file.filePath, nextHierarchy, nextVuePathMap);
             if (res.compiled)
               compiledCount++;
@@ -497,6 +497,12 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
                 size: file.size,
                 dependencies,
               });
+            }
+            // Let the event loop run so the server can start listening and answer requests
+            // while the scan continues. Compiling one file is fast; yielding every so often
+            // keeps startup responsive without adding meaningful overhead.
+            if ((index + 1) % 25 === 0) {
+              await new Promise(resolve => setImmediate(resolve));
             }
           }
           saveComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, nextCache, warnCache);
@@ -804,10 +810,13 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         });
       };
 
-      // Router introspection starts a nested Vite server, which cannot run once this
-      // server is listening (its module transport collides with this one). The startup
-      // error is already logged by `initialBuildSettled`, so awaiting it here cannot
-      // surface as an unhandled rejection.
+      // Startup introspection is awaited before this server starts listening, so route
+      // metadata is applied before the app can load. Regenerations after startup call
+      // `ensureRouteMeta`, which introspects again only when a router module changed; the
+      // internal server it creates is middleware-only with HMR and the WebSocket
+      // disabled, so it never opens a port of its own. The startup error is already
+      // logged by `initialBuildSettled`, so awaiting it here cannot surface as an
+      // unhandled rejection.
       await routerInitPromise;
 
       if (awaitInitialGeneration) {
