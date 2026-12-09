@@ -142,18 +142,39 @@ describe("component analysis cache", () => {
   it("discards a cache whose entry values are malformed", () => {
     const projectRoot = createProjectRoot();
     const cachePath = getComponentAnalysisCachePath(projectRoot);
+    const pagePath = path.join(projectRoot, "src/views/Page.vue");
     const warn = vi.fn();
     fs.mkdirSync(path.dirname(cachePath), { recursive: true })
     fs.writeFileSync(cachePath, v8.serialize({
       version: 3,
       projectRoot,
       fingerprint: EMPTY_FINGERPRINT,
-      entries: [[path.join(projectRoot, "src/views/Page.vue"), null]],
+      entries: [[pagePath, null]],
     }))
 
     expect(loadComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, warn)).toBeNull()
     expect(fs.existsSync(cachePath)).toBe(false)
-    expect(warn.mock.calls.map(call => String(call[0])).join("\n")).toContain("one of its entries is malformed")
+    expect(warn.mock.calls.map(call => String(call[0])).join("\n"))
+      .toContain(`the analysis cached for ${pagePath} is unusable because it holds no analysis`)
+  })
+
+  it("names the invalid field when a cached analysis has the wrong shape", () => {
+    const projectRoot = createProjectRoot();
+    const cachePath = getComponentAnalysisCachePath(projectRoot);
+    const pagePath = path.join(projectRoot, "src/views/Page.vue");
+    const validEntry = createEntry(pagePath);
+    const warn = vi.fn();
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true })
+    fs.writeFileSync(cachePath, v8.serialize({
+      version: 3,
+      projectRoot,
+      fingerprint: EMPTY_FINGERPRINT,
+      entries: [[pagePath, { ...validEntry, componentName: 42 }]],
+    }))
+
+    expect(loadComponentAnalysisCache(cachePath, projectRoot, EMPTY_FINGERPRINT, warn)).toBeNull()
+    expect(warn.mock.calls.map(call => String(call[0])).join("\n"))
+      .toContain(`the analysis cached for ${pagePath} is unusable because its componentName is not a string`)
   })
 
   it("reports a failed cache removal instead of throwing", () => {

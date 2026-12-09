@@ -485,7 +485,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         }
         else {
           const nextCache = new Map<string, CachedComponentAnalysis>();
-          for (const [index, file] of files.entries()) {
+          for (const file of files) {
             const res = compileVueFileIntoSnapshot(file.filePath, nextHierarchy, nextVuePathMap);
             if (res.compiled)
               compiledCount++;
@@ -497,12 +497,6 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
                 size: file.size,
                 dependencies,
               });
-            }
-            // Let the event loop run so the server can start listening and answer requests
-            // while the scan continues. Compiling one file is fast; yielding every so often
-            // keeps startup responsive without adding meaningful overhead.
-            if ((index + 1) % 25 === 0) {
-              await new Promise(resolve => setImmediate(resolve));
             }
           }
           saveComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, nextCache, warnCache);
