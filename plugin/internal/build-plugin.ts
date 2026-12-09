@@ -7,7 +7,7 @@ import type { PluginOption } from "vite";
 import { buildRouteMetaByComponent, generateFiles } from "../../class-generation";
 import type { RouteMeta } from "../../class-generation";
 import type { ElementMetadata } from "../../metadata-collector";
-import { introspectNuxtPages, parseRouterFileFromCwd } from "../../router-introspection";
+import { introspectRouterForPlugins } from "./route-introspection";
 import type { IComponentDependencies, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
 import type { VuePomGeneratorLogger } from "../logger";
@@ -213,30 +213,21 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         return;
       }
 
-      let result: RouterIntrospectionResult;
-
-      if (routerType === "nuxt") {
-        result = await introspectNuxtPages(projectRootRef.current, {
-          pageDirs: getPageDirsAbs(),
-          collectComponentFiles: componentGraph,
-        });
-      }
-      else {
-        const resolvedRouterEntry = getResolvedRouterEntry();
-        if (!resolvedRouterEntry)
-          throw new Error("[vue-pom-generator] router.entry is required when router introspection is enabled.");
-        result = await parseRouterFileFromCwd(resolvedRouterEntry, {
-          moduleShims: routerModuleShims,
-          // The component graph needs the files each route renders, so ask for them now
-          // instead of introspecting a second time during generation.
-          collectComponentFiles: componentGraph,
-          componentNaming: {
-            projectRoot: projectRootRef.current,
-            viewsDirAbs: getViewsDirAbs(),
-            sourceDirs: getSourceDirs(),
-          },
-        });
-      }
+      const result = await introspectRouterForPlugins({
+        routerType,
+        projectRoot: projectRootRef.current,
+        pageDirs: getPageDirsAbs(),
+        routerEntry: getResolvedRouterEntry(),
+        moduleShims: routerModuleShims,
+        // The component graph needs the files each route renders, so ask for them now
+        // instead of introspecting a second time during generation.
+        collectComponentFiles: componentGraph,
+        componentNaming: {
+          projectRoot: projectRootRef.current,
+          viewsDirAbs: getViewsDirAbs(),
+          sourceDirs: getSourceDirs(),
+        },
+      });
 
       routeMetaEntries = result.routeMetaEntries;
       routeMetaByComponent = buildRouteMetaByComponent(result.routeMetaEntries);
