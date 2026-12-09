@@ -810,10 +810,13 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         });
       };
 
-      // Router introspection starts a nested Vite server, which cannot run once this
-      // server is listening (its module transport collides with this one). The startup
-      // error is already logged by `initialBuildSettled`, so awaiting it here cannot
-      // surface as an unhandled rejection.
+      // Startup introspection is awaited before this server starts listening, so route
+      // metadata is applied before the app can load. Regenerations after startup call
+      // `ensureRouteMeta`, which introspects again only when a router module changed; the
+      // internal server it creates is middleware-only with HMR and the WebSocket
+      // disabled, so it never opens a port of its own. The startup error is already
+      // logged by `initialBuildSettled`, so awaiting it here cannot surface as an
+      // unhandled rejection.
       await routerInitPromise;
 
       if (awaitInitialGeneration) {
