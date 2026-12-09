@@ -30,6 +30,8 @@ export function defineNuxtPomGeneratorConfig(options: NuxtPomGeneratorPluginOpti
   return markedOptions;
 }
 
+export { VUE_POM_GENERATOR_READY_EVENT } from "./plugin/types";
+
 export type {
   ExistingIdBehavior,
   ExistingIdBehaviorByComponent,
