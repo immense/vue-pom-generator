@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeDevPlugin } from "./helpers/dev-plugin";
+import { VUE_POM_GENERATOR_READY_EVENT } from "../plugin/types";
 import type { PlaywrightOutputStructure } from "../plugin/types";
 import type { IComponentDependencies, NativeWrappersMap } from "../utils";
 
@@ -215,7 +216,8 @@ describe("dev processor option plumbing", () => {
         throw new Error("Expected configureServer to exist");
       }
 
-      await configureServer(createDevServerStub());
+      const server = createDevServerStub();
+      await configureServer(server);
       await waitForCallCount(() => mocks.createTestIdTransform.mock.calls.length > 0);
 
       const transformCall = mocks.createTestIdTransform.mock.calls[0];
@@ -224,6 +226,13 @@ describe("dev processor option plumbing", () => {
       }
 
       expect(transformCall[5]?.missingSemanticNameBehavior).toBe("error");
+      // Blocking mode reports readiness too, so a reader waiting on the event is not left
+      // hanging when `awaitInitialGeneration` is true.
+      expect(server.ws.send).toHaveBeenCalledWith({
+        type: "custom",
+        event: VUE_POM_GENERATOR_READY_EVENT,
+        data: { components: 1 },
+      });
     }
     finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
@@ -727,7 +736,7 @@ describe("dev processor option plumbing", () => {
 
       expect(server.ws.send).toHaveBeenCalledWith({
         type: "custom",
-        event: "vue-pom-generator:ready",
+        event: VUE_POM_GENERATOR_READY_EVENT,
         data: { components: 1 },
       });
     }
@@ -796,6 +805,59 @@ describe("dev processor option plumbing", () => {
 
       expect(queuedMessages().at(-1)).toBe("queued(hmr): files=1 deleted=0");
       expect(mocks.generateFiles).toHaveBeenCalledTimes(1);
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("logs a router introspection failure instead of rejecting the hook in the default mode", async () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-generator-dev-router-fail-"));
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, "src", "views"), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, "src", "router"), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, "src", "views", "MyPage.vue"),
+        "<template><button>Save</button></template>",
+        "utf8",
+      );
+      fs.writeFileSync(path.join(projectRoot, "src", "router", "index.ts"), "export default () => ({})", "utf8");
+
+      mocks.parseRouterFileFromCwd.mockRejectedValueOnce(new Error("router introspection failed"));
+
+      const plugin = makeDevPlugin(projectRoot, {
+        awaitInitialGeneration: false,
+        loggerRef: {
+          current: {
+            info() {},
+            debug() {},
+            warn: vi.fn(),
+          },
+        },
+        generation: {
+          routerAwarePoms: true,
+          routerType: "vue-router",
+          routerEntry: "src/router/index.ts",
+        },
+        getResolvedRouterEntry: () => path.join(projectRoot, "src", "router", "index.ts"),
+      });
+
+      const configureServer = (plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> }).configureServer;
+      if (!configureServer) {
+        throw new Error("Expected configureServer to exist");
+      }
+
+      const server = createDevServerStub();
+
+      // The default mode keeps the server up: the failure is reported by the startup build.
+      await expect(configureServer(server)).resolves.toBeUndefined();
+      await waitForCallCount(() => server.config.logger.error.mock.calls.length > 0);
+
+      const logged = server.config.logger.error.mock.calls[0]?.[0] as string;
+      expect(logged).toContain("router introspection failed");
+      expect(server.ws.send).not.toHaveBeenCalled();
+      expect(mocks.generateFiles).not.toHaveBeenCalled();
     }
     finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });

@@ -18,6 +18,7 @@ import type { IComponentDependencies, NativeWrappersMap, RouterIntrospectionResu
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
 import { invalidateWrapperContractForFile, resetWrapperContractCaches } from "../../wrapper-contract";
 import type { VuePomGeneratorLogger } from "../logger";
+import { VUE_POM_GENERATOR_READY_EVENT } from "../types";
 import type { CachedComponentAnalysis } from "../analysis-cache";
 import {
   getComponentAnalysisCachePath,
@@ -805,7 +806,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       const reportInitialGeneration = () => {
         server.ws.send({
           type: "custom",
-          event: "vue-pom-generator:ready",
+          event: VUE_POM_GENERATOR_READY_EVENT,
           data: { components: snapshotHierarchy.size },
         });
       };
@@ -814,10 +815,14 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       // metadata is applied before the app can load. Regenerations after startup call
       // `ensureRouteMeta`, which introspects again only when a router module changed; the
       // internal server it creates is middleware-only with HMR and the WebSocket
-      // disabled, so it never opens a port of its own. The startup error is already
-      // logged by `initialBuildSettled`, so awaiting it here cannot surface as an
-      // unhandled rejection.
-      await routerInitPromise;
+      // disabled, so it never opens a port of its own.
+      //
+      // A failure is reported once by `initialBuildSettled`, which wraps the same
+      // introspection and the generation that depends on it. Awaiting the raw promise
+      // here would throw out of this hook and stop Vite in both modes; blocking mode
+      // already rethrows the same error below, and the default mode logs it and keeps
+      // serving.
+      await routerInitPromise.catch(() => undefined);
 
       if (awaitInitialGeneration) {
         const startupFailure = await initialBuildSettled;
