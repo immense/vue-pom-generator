@@ -144,6 +144,12 @@ export interface VuePomGeneratorPluginOptions {
      * data is `{ components: number }`, the number of components in the generated
      * snapshot. The event is not sent when the initial generation fails; the failure is
      * logged through the dev server's logger instead.
+     *
+     * A failed initial generation is reported differently in each mode. In the default
+     * mode it is logged and the dev server keeps serving, and later saves are skipped
+     * until a restart. With `awaitInitialGeneration: true` the same error is thrown out of
+     * the plugin's `configureServer` hook, so Vite startup fails and you see the error in
+     * the terminal instead of a half-generated project.
      */
     awaitInitialGeneration?: boolean;
   };
