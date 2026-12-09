@@ -86,27 +86,51 @@ export function loadComponentAnalysisCache(
   }
 
   const entries = new Map<string, CachedComponentAnalysis>();
-  for (const entry of parsed.entries) {
+  for (const [index, entry] of parsed.entries.entries()) {
     if (!Array.isArray(entry) || entry.length !== 2) {
-      return discardCache(cachePath, warn, "one of its entries is malformed");
+      return discardCache(cachePath, warn, `the entry at index ${index} is not a file path and analysis pair`);
     }
 
     const [filePath, analysis] = entry;
-    if (
-      typeof filePath !== "string"
-      || !analysis
-      || typeof analysis.componentName !== "string"
-      || typeof analysis.mtimeMs !== "number"
-      || typeof analysis.size !== "number"
-      || !analysis.dependencies
-      || typeof analysis.dependencies.filePath !== "string"
-    ) {
-      return discardCache(cachePath, warn, "one of its entries is malformed");
+    if (typeof filePath !== "string") {
+      return discardCache(cachePath, warn, `the entry at index ${index} has no file path`);
+    }
+
+    const invalidAnalysis = describeInvalidAnalysis(analysis);
+    if (invalidAnalysis) {
+      return discardCache(cachePath, warn, `the analysis cached for ${filePath} is unusable because ${invalidAnalysis}`);
     }
 
     entries.set(filePath, analysis);
   }
   return entries;
+}
+
+/**
+ * Names the first field that does not have the shape the cache expects, so the discard
+ * warning points at the file and the field instead of saying only "malformed". The
+ * declared types promise these fields, so every check here is a runtime one.
+ */
+function describeInvalidAnalysis(analysis: CachedComponentAnalysis | undefined): string | null {
+  if (!analysis) {
+    return "it holds no analysis";
+  }
+  if (typeof analysis.componentName !== "string") {
+    return "its componentName is not a string";
+  }
+  if (typeof analysis.mtimeMs !== "number") {
+    return "its mtimeMs is not a number";
+  }
+  if (typeof analysis.size !== "number") {
+    return "its size is not a number";
+  }
+  if (!analysis.dependencies) {
+    return "it has no dependencies";
+  }
+  if (typeof analysis.dependencies.filePath !== "string") {
+    return "its dependencies.filePath is not a string";
+  }
+  return null;
 }
 
 /**
