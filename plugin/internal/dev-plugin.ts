@@ -11,7 +11,7 @@ import type { PluginOption, ViteDevServer } from "vite";
 import { buildRouteMetaByComponent, generateFiles } from "../../class-generation";
 import type { RouteMeta } from "../../class-generation";
 import type { ElementMetadata } from "../../metadata-collector";
-import { introspectNuxtPages, parseRouterFileFromCwd } from "../../router-introspection";
+import { introspectRouterForPlugins } from "./route-introspection";
 import { createTestIdTransform } from "../../transform";
 import { TypeScriptRenderCache } from "../../typescript-codegen";
 import type { IComponentDependencies, NativeWrappersMap, RouterIntrospectionResult } from "../../utils";
@@ -159,17 +159,11 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           return null;
         }
 
-        if (routerType === "nuxt") {
-          return await introspectNuxtPages(projectRootRef.current, {
-            pageDirs: getPageDirsAbs(),
-            collectComponentFiles: componentGraph,
-          });
-        }
-
-        const resolvedRouterEntry = getResolvedRouterEntry();
-        if (!resolvedRouterEntry)
-          throw new Error("[vue-pom-generator] router.entry is required when router introspection is enabled.");
-        return await parseRouterFileFromCwd(resolvedRouterEntry, {
+        return await introspectRouterForPlugins({
+          routerType,
+          projectRoot: projectRootRef.current,
+          pageDirs: getPageDirsAbs(),
+          routerEntry: getResolvedRouterEntry(),
           moduleShims: routerModuleShims,
           // The component graph needs the files each route renders, so ask for them now
           // instead of introspecting a second time during generation.
