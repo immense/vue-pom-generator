@@ -116,8 +116,21 @@ export function generatedOutputsAreCurrent(outDir: string, warn: (message: strin
   for (const [name, digest] of Object.entries(manifest.files)) {
     const absolutePath = path.resolve(root, name);
     const entry = fs.lstatSync(absolutePath, { throwIfNoEntry: false });
-    if (!entry?.isFile() || hash(fs.readFileSync(absolutePath, "utf8")) !== digest) {
-      warn(`[vue-pom-generator] Generated output is missing or changed: ${absolutePath}`);
+    if (!entry?.isFile()) {
+      warn(`[vue-pom-generator] Generated output is missing: ${absolutePath}`);
+      return false;
+    }
+    let content: string;
+    try {
+      content = fs.readFileSync(absolutePath, "utf8");
+    }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warn(`[vue-pom-generator] Generated output could not be read: ${absolutePath} (${message})`);
+      return false;
+    }
+    if (hash(content) !== digest) {
+      warn(`[vue-pom-generator] Generated output changed since the last generation: ${absolutePath}`);
       return false;
     }
   }

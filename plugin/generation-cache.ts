@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { getVuePomGeneratorCachePath } from "./analysis-cache";
 import { generatedOutputsAreCurrent } from "./generated-outputs";
 import { VUE_POM_GENERATOR_VERSION } from "./generator-version";
 import { isPathWithinDir, walkFilesRecursive } from "./path-utils";
 
 const CACHE_VERSION = 1;
-const cacheDirectoryName = "vue-pom-generator";
 const cacheFileName = `generation-v${CACHE_VERSION}.json`;
 
 interface GenerationCacheFile {
@@ -38,7 +38,7 @@ export type GenerationCacheState =
   | { current: false; reason: "no-cache" | "inputs-changed" | "outputs-missing-or-changed" };
 
 export function getGenerationCachePath(projectRoot: string): string {
-  return path.join(projectRoot, "node_modules", ".cache", cacheDirectoryName, cacheFileName);
+  return getVuePomGeneratorCachePath(projectRoot, cacheFileName);
 }
 
 /**

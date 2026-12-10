@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeGeneratedOutputs } from "../plugin/generated-outputs";
+import { generatedOutputsAreCurrent, writeGeneratedOutputs } from "../plugin/generated-outputs";
 
 describe("generated output ownership", () => {
   let root: string;
@@ -141,5 +141,17 @@ describe("generated output ownership", () => {
     fs.mkdirSync(outDir);
     fs.writeFileSync(path.join(outDir, ".vue-pom-generator-outputs.json"), '{"version":2,"files":[]}');
     expect(() => writeGeneratedOutputs(outDir, [], [])).toThrow("Invalid output ownership manifest");
+  });
+  it("reports stale outputs when a generated file cannot be read", () => {
+    const output = path.join(outDir, "Output.g.ts");
+    writeGeneratedOutputs(outDir, [file(output)], []);
+    const originalRead = fs.readFileSync;
+    vi.spyOn(fs, "readFileSync").mockImplementation(((...args: Parameters<typeof fs.readFileSync>) => {
+      if (String(args[0]) === output) throw new Error("EACCES: permission denied");
+      return originalRead(...args);
+    }) as typeof fs.readFileSync);
+    const warn = vi.fn();
+    expect(generatedOutputsAreCurrent(outDir, warn)).toBe(false);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("could not be read"));
   });
 });
