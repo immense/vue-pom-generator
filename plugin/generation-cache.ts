@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -8,8 +8,6 @@ import { VUE_POM_GENERATOR_VERSION } from "./generator-version";
 import { isPathWithinDir, walkFilesRecursive } from "./path-utils";
 
 const CACHE_VERSION = 1;
-const cacheFileName = `generation-v${CACHE_VERSION}.json`;
-
 interface GenerationCacheFile {
   version: number;
   projectRoot: string;
@@ -37,8 +35,12 @@ export type GenerationCacheState =
   | { current: true }
   | { current: false; reason: "no-cache" | "inputs-changed" | "outputs-missing-or-changed" };
 
-export function getGenerationCachePath(projectRoot: string): string {
-  return getVuePomGeneratorCachePath(projectRoot, cacheFileName);
+// Separate configs in one checkout (an app and a component-test config, for example) write
+// different outputs and must not invalidate each other's record, so the serialized options
+// select the cache file.
+export function getGenerationCachePath(projectRoot: string, inputs: string): string {
+  const digest = createHash("sha256").update(inputs).digest("hex").slice(0, 12);
+  return getVuePomGeneratorCachePath(projectRoot, `generation-v${CACHE_VERSION}-${digest}.json`);
 }
 
 /**
@@ -62,14 +64,16 @@ export function serializeGenerationInputs(value: object): string {
   return JSON.stringify(value, replacer) ?? "undefined";
 }
 
-function describeFile(filePath: string, projectRoot: string): string {
+function describeFile(filePath: string, projectRoot: string, warn: (message: string) => void): string {
   // eslint-disable-next-line no-restricted-syntax -- Normalize filesystem separators for a portable fingerprint, not source-code parsing.
   const relative = path.relative(projectRoot, filePath).split(path.sep).join("/");
   let content: Uint8Array;
   try {
     content = fs.readFileSync(filePath);
   }
-  catch {
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    warn(`[vue-pom-generator] Could not read ${relative} while fingerprinting the generation inputs (${message}).`);
     return `${relative}:unreadable`;
   }
   // Content, not mtime and size: a file restored or copied with its timestamps preserved,
@@ -82,7 +86,7 @@ function describeFile(filePath: string, projectRoot: string): string {
  * custom POM sources, the router entry, every resolved option, and the generator version
  * (so upgrading the package regenerates instead of keeping stale output).
  */
-export function computeGenerationFingerprint(input: GenerationCacheInput): string {
+export function computeGenerationFingerprint(input: GenerationCacheInput, warn: (message: string) => void): string {
   const parts: string[] = [
     `version=${VUE_POM_GENERATOR_VERSION}`,
     `inputs=${input.inputs}`,
@@ -92,7 +96,7 @@ export function computeGenerationFingerprint(input: GenerationCacheInput): strin
 
   const sourceRoots = input.sourceDirs.map(dir => path.resolve(input.projectRoot, dir));
   for (const filePath of sourceRoots.flatMap(root => walkFilesRecursive(root, name => name.endsWith(".vue")))) {
-    parts.push(`source=${describeFile(filePath, input.projectRoot)}`);
+    parts.push(`source=${describeFile(filePath, input.projectRoot, warn)}`);
   }
 
   for (const wrapperRoot of input.wrapperSearchRoots) {
@@ -102,12 +106,12 @@ export function computeGenerationFingerprint(input: GenerationCacheInput): strin
     for (const filePath of walkFilesRecursive(root, name => name.endsWith(".vue"))) {
       if (sourceRoots.some(sourceRoot => isPathWithinDir(filePath, sourceRoot)))
         continue;
-      parts.push(`wrapper=${describeFile(filePath, input.projectRoot)}`);
+      parts.push(`wrapper=${describeFile(filePath, input.projectRoot, warn)}`);
     }
   }
 
   for (const filePath of input.extraFiles) {
-    parts.push(`file=${describeFile(path.resolve(input.projectRoot, filePath), input.projectRoot)}`);
+    parts.push(`file=${describeFile(path.resolve(input.projectRoot, filePath), input.projectRoot, warn)}`);
   }
 
   for (const dir of input.extraDirs) {
@@ -115,7 +119,7 @@ export function computeGenerationFingerprint(input: GenerationCacheInput): strin
     if (!fs.existsSync(root))
       continue;
     for (const filePath of walkFilesRecursive(root)) {
-      parts.push(`dir=${describeFile(filePath, input.projectRoot)}`);
+      parts.push(`dir=${describeFile(filePath, input.projectRoot, warn)}`);
     }
   }
 
@@ -155,7 +159,7 @@ export function getGenerationCacheState(
   warn: (message: string) => void,
 ): GenerationCacheState {
   const projectRoot = path.resolve(input.projectRoot);
-  const cached = readGenerationCache(getGenerationCachePath(projectRoot), projectRoot, warn);
+  const cached = readGenerationCache(getGenerationCachePath(projectRoot, input.inputs), projectRoot, warn);
   if (!cached)
     return { current: false, reason: "no-cache" };
 
@@ -174,19 +178,27 @@ export function getGenerationCacheState(
 /** Record a completed generation. `fingerprint` must be the value computed from the inputs the build read. */
 export function recordGenerationFingerprint(input: GenerationCacheInput, fingerprint: string, warn: (message: string) => void): void {
   const projectRoot = path.resolve(input.projectRoot);
-  const cachePath = getGenerationCachePath(projectRoot);
+  const cachePath = getGenerationCachePath(projectRoot, input.inputs);
   const file: GenerationCacheFile = {
     version: CACHE_VERSION,
     projectRoot,
     fingerprint,
     outputDirs: normalizeOutputDirs(input),
   };
+  // Write to a temporary file and rename it, so a crash during the write or a second process
+  // reading at the same time never sees a half-written record.
+  const temporaryPath = `${cachePath}.${randomUUID()}.tmp`;
   try {
     fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-    fs.writeFileSync(cachePath, `${JSON.stringify(file, null, 2)}\n`);
+    fs.writeFileSync(temporaryPath, `${JSON.stringify(file, null, 2)}\n`, { flag: "wx" });
+    fs.renameSync(temporaryPath, cachePath);
   }
   catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     warn(`[vue-pom-generator] Could not record the generation cache at ${cachePath}: ${message}`);
+  }
+  finally {
+    if (fs.existsSync(temporaryPath))
+      fs.unlinkSync(temporaryPath);
   }
 }

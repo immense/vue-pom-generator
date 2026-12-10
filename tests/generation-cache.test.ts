@@ -37,10 +37,10 @@ describe("generation cache", () => {
     { filePath: path.join(root, "out", "Page.g.ts"), content: "export class Page {}\n" },
   ], []);
   const record = (cacheInput = input()) => {
-    const fingerprint = computeGenerationFingerprint(cacheInput);
+    const fingerprint = computeGenerationFingerprint(cacheInput, warn);
     recordGenerationFingerprint(cacheInput, fingerprint, warn);
   };
-  const state = (cacheInput = input()) => getGenerationCacheState(cacheInput, computeGenerationFingerprint(cacheInput), warn);
+  const state = (cacheInput = input()) => getGenerationCacheState(cacheInput, computeGenerationFingerprint(cacheInput, warn), warn);
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "pom-generation-cache-"));
@@ -84,11 +84,11 @@ describe("generation cache", () => {
     expect(state(cacheInput)).toEqual({ current: false, reason: "inputs-changed" });
   });
 
-  it("is stale when the serialized options change", () => {
+  it("has no record for a different option set, so it regenerates", () => {
     generateOutputs();
     record();
     const changed = input({ inputs: serializeGenerationInputs({ outDir: "out", emitLanguages: ["ts", "csharp"] }) });
-    expect(state(changed)).toEqual({ current: false, reason: "inputs-changed" });
+    expect(state(changed)).toEqual({ current: false, reason: "no-cache" });
   });
 
   it("is stale when an extra directory such as the custom POM folder changes", () => {
@@ -127,10 +127,11 @@ describe("generation cache", () => {
 
   it("treats an unreadable cache file as stale and warns once", () => {
     generateOutputs();
-    const cachePath = getGenerationCachePath(root);
+    const cacheInput = input();
+    const cachePath = getGenerationCachePath(root, cacheInput.inputs);
     fs.mkdirSync(path.dirname(cachePath), { recursive: true });
     fs.writeFileSync(cachePath, "not json");
-    expect(state()).toEqual({ current: false, reason: "no-cache" });
+    expect(state(cacheInput)).toEqual({ current: false, reason: "no-cache" });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("Ignoring the generation cache"));
   });
 

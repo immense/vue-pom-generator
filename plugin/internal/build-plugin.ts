@@ -236,7 +236,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         };
         // Snapshot the fingerprint before any await reads the sources: the build is about to
         // compile these bytes, and an edit during the build must not be recorded as generated.
-        const fingerprint = computeGenerationFingerprint(input);
+        const fingerprint = computeGenerationFingerprint(input, message => loggerRef.current.warn(message));
         const state = getGenerationCacheState(input, fingerprint, message => loggerRef.current.warn(message));
         generationCache = { input, fingerprint };
         if (state.current) {
