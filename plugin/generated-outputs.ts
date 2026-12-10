@@ -92,6 +92,38 @@ function writeFile(filePath: string, content: string): void {
   }
 }
 
+/**
+ * True when the last emission recorded every generated file in its manifest and each of
+ * those files still holds the recorded bytes. A missing, edited or truncated output means
+ * the previous emission no longer describes what is on disk.
+ */
+export function generatedOutputsAreCurrent(outDir: string, warn: (message: string) => void): boolean {
+  const root = path.resolve(outDir);
+  const manifestPath = path.join(root, manifestName);
+  if (!fs.existsSync(manifestPath))
+    return false;
+
+  let manifest: OutputManifest;
+  try {
+    manifest = readManifest(manifestPath);
+  }
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    warn(`[vue-pom-generator] Treating the generated outputs in ${root} as stale because their manifest is invalid (${message}).`);
+    return false;
+  }
+
+  for (const [name, digest] of Object.entries(manifest.files)) {
+    const absolutePath = path.resolve(root, name);
+    const entry = fs.lstatSync(absolutePath, { throwIfNoEntry: false });
+    if (!entry?.isFile() || hash(fs.readFileSync(absolutePath, "utf8")) !== digest) {
+      warn(`[vue-pom-generator] Generated output is missing or changed: ${absolutePath}`);
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Publish a complete emission, then prune only unchanged files from the previous emission. */
 export function writeGeneratedOutputs(outDir: string, files: GeneratedFileOutput[], sharedFiles: GeneratedFileOutput[], projectRoot = path.dirname(path.resolve(outDir))): void {
   const root = path.resolve(outDir);

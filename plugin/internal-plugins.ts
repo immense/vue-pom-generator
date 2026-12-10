@@ -111,6 +111,7 @@ export function createInternalPlugins(options: InternalPluginFactoryOptions): { 
     getLayoutDirs,
     getViewsDir,
     getSourceDirs,
+    getWrapperSearchRoots,
     basePageClassPath,
     normalizedBasePagePath,
     generation,

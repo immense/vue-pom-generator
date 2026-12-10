@@ -7,6 +7,8 @@ import type { PluginOption } from "vite";
 import { buildRouteMetaByComponent, generateFiles } from "../../class-generation";
 import type { RouteMeta } from "../../class-generation";
 import type { ElementMetadata } from "../../metadata-collector";
+import { isGenerationCurrent, recordGenerationFingerprint } from "../generation-cache";
+import type { GenerationCacheInput } from "../generation-cache";
 import { introspectRouterForPlugins } from "./route-introspection";
 import type { IComponentDependencies, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
@@ -23,6 +25,7 @@ interface BuildProcessorOptions {
   getLayoutDirs: () => string[];
   getViewsDir: () => string;
   getSourceDirs: () => string[];
+  getWrapperSearchRoots: () => string[];
 
   basePageClassPath: string;
   normalizedBasePagePath: string;
@@ -82,6 +85,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
     getLayoutDirs,
     getViewsDir,
     getSourceDirs,
+    getWrapperSearchRoots,
     basePageClassPath,
     normalizedBasePagePath,
     generation,
@@ -133,6 +137,21 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
   const getViewsDirAbs = () =>
     path.isAbsolute(getViewsDir()) ? getViewsDir() : path.resolve(projectRootRef.current, getViewsDir());
   const getPageDirsAbs = () => getPageDirs().map(dir => path.isAbsolute(dir) ? dir : path.resolve(projectRootRef.current, dir));
+
+  // Set while a one-shot generation decides (in buildStart) that its previous output is current.
+  let skipGeneration = false;
+  let generationCacheInput: GenerationCacheInput | null = null;
+
+  const getGenerationDependencyFiles = (): string[] => {
+    const files = [basePageClassPath, path.resolve(path.dirname(basePageClassPath), "pointer.ts"), path.resolve(path.dirname(basePageClassPath), "callout.ts")];
+    const floatingUiCalloutPath = path.resolve(path.dirname(basePageClassPath), "floating-ui-callout.ts");
+    if (fs.existsSync(floatingUiCalloutPath))
+      files.push(floatingUiCalloutPath);
+    const routerEntry = getResolvedRouterEntry();
+    if (routerEntry)
+      files.push(routerEntry);
+    return files;
+  };
 
   /**
    * Walk configured source directories and compile any .vue files not already in the hierarchy map.
@@ -205,6 +224,32 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
     apply: "build",
     enforce: "pre",
     async buildStart() {
+      // The one-shot generation (`generateVuePoms`) runs before a type checker starts, often
+      // with no source change since the previous run. Skip it only when the recorded inputs
+      // are identical and every file the previous run wrote is still on disk unchanged.
+      // A real app build keeps the build graph authoritative, so only the one-shot path skips.
+      if (generationOnly) {
+        generationCacheInput = {
+          projectRoot: projectRootRef.current,
+          sourceDirs: getSourceDirs(),
+          wrapperSearchRoots: getWrapperSearchRoots(),
+          options: generation,
+          extraFiles: getGenerationDependencyFiles(),
+          extraDirs: [customPomDir],
+          // One manifest in outDir records every emitted file, including sibling VTU and
+          // fixture paths written relative to it.
+          outputDirs: [outDir],
+        };
+        const warn = (message: string) => loggerRef.current.warn(message);
+        if (isGenerationCurrent(generationCacheInput, warn)) {
+          skipGeneration = true;
+          loggerRef.current.info("generated outputs are up to date; skipping generation");
+          setRouteNameToComponentNameMap(new Map());
+          setResolveToComponentNameFn(() => null);
+          return;
+        }
+      }
+
       // Router introspection: build a route-name -> component-name map once per build.
       // This enables `:to`-based methods to return `new <TargetPage>(page)`.
       if (!routerAwarePoms) {
@@ -276,7 +321,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
       }
     },
     async buildEnd(error) {
-      if (error) {
+      if (error || skipGeneration) {
         return;
       }
 
@@ -321,6 +366,9 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         layoutDirs: getLayoutDirs(),
         elementMetadata,
       });
+      if (generationCacheInput) {
+        recordGenerationFingerprint(generationCacheInput, message => loggerRef.current.warn(message));
+      }
       lastGeneratedMetrics = metrics;
       loggerRef.current.info(`generated POMs (${metrics.entryCount} entries, ${metrics.interactiveComponentCount} interactive components, ${metrics.dataTestIdCount} selectors)`);
     },
