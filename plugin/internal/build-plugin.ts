@@ -7,13 +7,13 @@ import type { PluginOption } from "vite";
 import { buildRouteMetaByComponent, generateFiles } from "../../class-generation";
 import type { RouteMeta } from "../../class-generation";
 import type { ElementMetadata } from "../../metadata-collector";
-import { isGenerationCurrent, recordGenerationFingerprint } from "../generation-cache";
+import { computeGenerationFingerprint, getGenerationCacheState, recordGenerationFingerprint } from "../generation-cache";
 import type { GenerationCacheInput } from "../generation-cache";
 import { introspectRouterForPlugins } from "./route-introspection";
 import type { IComponentDependencies, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
 import type { VuePomGeneratorLogger } from "../logger";
-import { resolveComponentNameFromPath } from "../path-utils";
+import { resolveComponentNameFromPath, walkFilesRecursive } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 
 interface BuildProcessorOptions {
@@ -30,6 +30,8 @@ interface BuildProcessorOptions {
   basePageClassPath: string;
   normalizedBasePagePath: string;
   generation: ResolvedGenerationSupportOptions;
+  /** Serialized generation and Vue plugin options; any change alters the emitted files. */
+  compilationInputs: string;
   projectRootRef: { current: string };
   collectSource: (code: string, filename: string) => Promise<void>;
   generationOnly: boolean;
@@ -89,6 +91,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
     basePageClassPath,
     normalizedBasePagePath,
     generation,
+    compilationInputs,
     projectRootRef,
     collectSource,
     generationOnly,
@@ -140,16 +143,29 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
 
   // Set while a one-shot generation decides (in buildStart) that its previous output is current.
   let skipGeneration = false;
-  let generationCacheInput: GenerationCacheInput | null = null;
+  let generationCache: { input: GenerationCacheInput; fingerprint: string } | null = null;
 
-  const getGenerationDependencyFiles = (): string[] => {
-    const files = [basePageClassPath, path.resolve(path.dirname(basePageClassPath), "pointer.ts"), path.resolve(path.dirname(basePageClassPath), "callout.ts")];
-    const floatingUiCalloutPath = path.resolve(path.dirname(basePageClassPath), "floating-ui-callout.ts");
-    if (fs.existsSync(floatingUiCalloutPath))
-      files.push(floatingUiCalloutPath);
+  interface GenerationDependencyFile {
+    filePath: string;
+    required: boolean;
+    missingMessage?: string;
+  }
+
+  // One list drives both the build's watch/existence checks and the cache fingerprint, so a
+  // runtime file cannot be added to one and missed by the other.
+  const getGenerationDependencyFiles = (): GenerationDependencyFile[] => {
+    const runtimeDir = path.dirname(basePageClassPath);
+    const pointerPath = path.resolve(runtimeDir, "pointer.ts");
+    const calloutPath = path.resolve(runtimeDir, "callout.ts");
+    const files: GenerationDependencyFile[] = [
+      { filePath: basePageClassPath, required: true, missingMessage: `Base page runtime file not found at ${basePageClassPath}. Ensure it is included in the build.` },
+      { filePath: pointerPath, required: true, missingMessage: `pointer.ts not found at ${pointerPath}. Ensure it is included in the build.` },
+      { filePath: calloutPath, required: true, missingMessage: `callout.ts not found at ${calloutPath}. Ensure it is included in the build.` },
+      { filePath: path.resolve(runtimeDir, "floating-ui-callout.ts"), required: false },
+    ];
     const routerEntry = getResolvedRouterEntry();
     if (routerEntry)
-      files.push(routerEntry);
+      files.push({ filePath: routerEntry, required: false });
     return files;
   };
 
@@ -159,28 +175,6 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
    * dev-server behavior (which does its own filesystem walk).
    */
   const supplementHierarchyFromFilesystem = async () => {
-    const walkFilesRecursive = (rootDir: string): string[] => {
-      const out: string[] = [];
-      const stack: string[] = [rootDir];
-      while (stack.length) {
-        const dir = stack.pop();
-        if (!dir) continue;
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const ent of entries) {
-          if (ent.isDirectory()) {
-            if (ent.name === "node_modules" || ent.name === ".git" || ent.name === "dist")
-              continue;
-            stack.push(path.join(dir, ent.name));
-            continue;
-          }
-          if (ent.isFile() && ent.name.endsWith(".vue")) {
-            out.push(path.join(dir, ent.name));
-          }
-        }
-      }
-      return out;
-    };
-
     let supplemented = 0;
     let sourceDirectories = 0;
     for (const dir of getSourceDirs()) {
@@ -189,7 +183,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         continue;
       sourceDirectories++;
 
-      for (const filePath of walkFilesRecursive(absDir)) {
+      for (const filePath of walkFilesRecursive(absDir, name => name.endsWith(".vue"))) {
         const absolutePath = path.resolve(filePath);
         const componentName = resolveComponentNameFromPath({
           filename: absolutePath,
@@ -229,25 +223,30 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
       // are identical and every file the previous run wrote is still on disk unchanged.
       // A real app build keeps the build graph authoritative, so only the one-shot path skips.
       if (generationOnly) {
-        generationCacheInput = {
+        const input: GenerationCacheInput = {
           projectRoot: projectRootRef.current,
           sourceDirs: getSourceDirs(),
           wrapperSearchRoots: getWrapperSearchRoots(),
-          options: generation,
-          extraFiles: getGenerationDependencyFiles(),
+          inputs: compilationInputs,
+          extraFiles: getGenerationDependencyFiles().map(file => file.filePath),
           extraDirs: [customPomDir],
           // One manifest in outDir records every emitted file, including sibling VTU and
           // fixture paths written relative to it.
           outputDirs: [outDir],
         };
-        const warn = (message: string) => loggerRef.current.warn(message);
-        if (isGenerationCurrent(generationCacheInput, warn)) {
+        // Snapshot the fingerprint before any await reads the sources: the build is about to
+        // compile these bytes, and an edit during the build must not be recorded as generated.
+        const fingerprint = computeGenerationFingerprint(input);
+        const state = getGenerationCacheState(input, fingerprint, message => loggerRef.current.warn(message));
+        generationCache = { input, fingerprint };
+        if (state.current) {
           skipGeneration = true;
           loggerRef.current.info("generated outputs are up to date; skipping generation");
           setRouteNameToComponentNameMap(new Map());
           setResolveToComponentNameFn(() => null);
           return;
         }
+        loggerRef.current.info(`generation needed: ${state.reason}`);
       }
 
       // Router introspection: build a route-name -> component-name map once per build.
@@ -298,26 +297,13 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         return null;
       });
 
-      if (!fs.existsSync(basePageClassPath)) {
-        this.error(`Base page runtime file not found at ${basePageClassPath}. Ensure it is included in the build.`);
-      }
-      this.addWatchFile(basePageClassPath);
-
-      const pointerPath = path.resolve(path.dirname(basePageClassPath), "pointer.ts");
-      if (!fs.existsSync(pointerPath)) {
-        this.error(`pointer.ts not found at ${pointerPath}. Ensure it is included in the build.`);
-      }
-      this.addWatchFile(pointerPath);
-
-      const calloutPath = path.resolve(path.dirname(basePageClassPath), "callout.ts");
-      if (!fs.existsSync(calloutPath)) {
-        this.error(`callout.ts not found at ${calloutPath}. Ensure it is included in the build.`);
-      }
-      this.addWatchFile(calloutPath);
-
-      const floatingUiCalloutPath = path.resolve(path.dirname(basePageClassPath), "floating-ui-callout.ts");
-      if (fs.existsSync(floatingUiCalloutPath)) {
-        this.addWatchFile(floatingUiCalloutPath);
+      for (const { filePath, required, missingMessage } of getGenerationDependencyFiles()) {
+        if (!fs.existsSync(filePath)) {
+          if (required && missingMessage)
+            this.error(missingMessage);
+          continue;
+        }
+        this.addWatchFile(filePath);
       }
     },
     async buildEnd(error) {
@@ -366,8 +352,8 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         layoutDirs: getLayoutDirs(),
         elementMetadata,
       });
-      if (generationCacheInput) {
-        recordGenerationFingerprint(generationCacheInput, message => loggerRef.current.warn(message));
+      if (generationCache) {
+        recordGenerationFingerprint(generationCache.input, generationCache.fingerprint, message => loggerRef.current.warn(message));
       }
       lastGeneratedMetrics = metrics;
       loggerRef.current.info(`generated POMs (${metrics.entryCount} entries, ${metrics.interactiveComponentCount} interactive components, ${metrics.dataTestIdCount} selectors)`);

@@ -7,9 +7,11 @@ import { type Mock, afterEach, beforeEach, describe, expect, it, vi } from "vite
 
 import {
   type GenerationCacheInput,
+  computeGenerationFingerprint,
   getGenerationCachePath,
-  isGenerationCurrent,
+  getGenerationCacheState,
   recordGenerationFingerprint,
+  serializeGenerationInputs,
 } from "../plugin/generation-cache";
 import { writeGeneratedOutputs } from "../plugin/generated-outputs";
 
@@ -25,7 +27,7 @@ describe("generation cache", () => {
     projectRoot: root,
     sourceDirs: ["src"],
     wrapperSearchRoots: ["src"],
-    options: { outDir: "out", emitLanguages: ["ts"] },
+    inputs: serializeGenerationInputs({ outDir: "out", emitLanguages: ["ts"] }),
     extraFiles: [],
     extraDirs: [],
     outputDirs: ["out"],
@@ -34,6 +36,11 @@ describe("generation cache", () => {
   const generateOutputs = () => writeGeneratedOutputs(path.join(root, "out"), [
     { filePath: path.join(root, "out", "Page.g.ts"), content: "export class Page {}\n" },
   ], []);
+  const record = (cacheInput = input()) => {
+    const fingerprint = computeGenerationFingerprint(cacheInput);
+    recordGenerationFingerprint(cacheInput, fingerprint, warn);
+  };
+  const state = (cacheInput = input()) => getGenerationCacheState(cacheInput, computeGenerationFingerprint(cacheInput), warn);
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "pom-generation-cache-"));
@@ -47,58 +54,75 @@ describe("generation cache", () => {
 
   it("is current after a successful generation leaves the same inputs and outputs", () => {
     generateOutputs();
-    recordGenerationFingerprint(input(), warn);
-    expect(isGenerationCurrent(input(), warn)).toBe(true);
+    record();
+    expect(state()).toEqual({ current: true });
     expect(warn).not.toHaveBeenCalled();
   });
 
   it("is stale when a scanned source file changes", () => {
     generateOutputs();
-    recordGenerationFingerprint(input(), warn);
+    record();
     write("src/views/Page.vue", "<template><button>Save and close</button></template>");
-    expect(isGenerationCurrent(input(), warn)).toBe(false);
+    expect(state()).toEqual({ current: false, reason: "inputs-changed" });
+  });
+
+  it("is stale when a same-length edit keeps the file size", () => {
+    generateOutputs();
+    record();
+    // Same number of bytes: an mtime/size fingerprint would call this current.
+    write("src/views/Page.vue", "<template><button>Load</button></template>");
+    expect(state()).toEqual({ current: false, reason: "inputs-changed" });
   });
 
   it("is stale when a wrapper outside the scanned directories changes", () => {
     write("src/wrappers/ImmyButton.vue", "<template><button><slot /></button></template>");
+    const cacheInput = input({ wrapperSearchRoots: ["src/wrappers"] });
     generateOutputs();
-    recordGenerationFingerprint(input({ wrapperSearchRoots: ["src/wrappers"] }), warn);
-    expect(isGenerationCurrent(input({ wrapperSearchRoots: ["src/wrappers"] }), warn)).toBe(true);
+    record(cacheInput);
+    expect(state(cacheInput)).toEqual({ current: true });
     write("src/wrappers/ImmyButton.vue", "<template><button class='wide'><slot /></button></template>");
-    expect(isGenerationCurrent(input({ wrapperSearchRoots: ["src/wrappers"] }), warn)).toBe(false);
+    expect(state(cacheInput)).toEqual({ current: false, reason: "inputs-changed" });
   });
 
-  it("is stale when a resolved option changes", () => {
+  it("is stale when the serialized options change", () => {
     generateOutputs();
-    recordGenerationFingerprint(input(), warn);
-    expect(isGenerationCurrent(input({ options: { outDir: "out", emitLanguages: ["ts", "csharp"] } }), warn)).toBe(false);
+    record();
+    const changed = input({ inputs: serializeGenerationInputs({ outDir: "out", emitLanguages: ["ts", "csharp"] }) });
+    expect(state(changed)).toEqual({ current: false, reason: "inputs-changed" });
   });
 
   it("is stale when an extra directory such as the custom POM folder changes", () => {
     write("tests/playwright/pom/custom/Settings.ts", "export class Settings {}\n");
+    const cacheInput = input({ extraDirs: ["tests/playwright/pom/custom"] });
     generateOutputs();
-    recordGenerationFingerprint(input({ extraDirs: ["tests/playwright/pom/custom"] }), warn);
-    expect(isGenerationCurrent(input({ extraDirs: ["tests/playwright/pom/custom"] }), warn)).toBe(true);
+    record(cacheInput);
+    expect(state(cacheInput)).toEqual({ current: true });
     write("tests/playwright/pom/custom/Settings.ts", "export class Settings { opened = true; }\n");
-    expect(isGenerationCurrent(input({ extraDirs: ["tests/playwright/pom/custom"] }), warn)).toBe(false);
+    expect(state(cacheInput)).toEqual({ current: false, reason: "inputs-changed" });
   });
 
   it("is stale when a generated output was edited or removed", () => {
+    const cacheInput = input();
     generateOutputs();
-    recordGenerationFingerprint(input(), warn);
+    record(cacheInput);
     const output = path.join(root, "out", "Page.g.ts");
 
     fs.writeFileSync(output, "export class Page { edited = true; }\n");
-    expect(isGenerationCurrent(input(), warn)).toBe(false);
+    expect(state(cacheInput)).toEqual({ current: false, reason: "outputs-missing-or-changed" });
 
     fs.rmSync(output, { force: true });
-    expect(isGenerationCurrent(input(), warn)).toBe(false);
+    expect(state(cacheInput)).toEqual({ current: false, reason: "outputs-missing-or-changed" });
+  });
+
+  it("reports no-cache when nothing was recorded", () => {
+    generateOutputs();
+    expect(state()).toEqual({ current: false, reason: "no-cache" });
   });
 
   it("is stale when the recorded output directories differ", () => {
     generateOutputs();
-    recordGenerationFingerprint(input(), warn);
-    expect(isGenerationCurrent(input({ outputDirs: ["out", "unit"] }), warn)).toBe(false);
+    record();
+    expect(state(input({ outputDirs: ["out", "unit"] }))).toEqual({ current: false, reason: "inputs-changed" });
   });
 
   it("treats an unreadable cache file as stale and warns once", () => {
@@ -106,7 +130,16 @@ describe("generation cache", () => {
     const cachePath = getGenerationCachePath(root);
     fs.mkdirSync(path.dirname(cachePath), { recursive: true });
     fs.writeFileSync(cachePath, "not json");
-    expect(isGenerationCurrent(input(), warn)).toBe(false);
+    expect(state()).toEqual({ current: false, reason: "no-cache" });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("Ignoring the generation cache"));
+  });
+
+  it("serializes functions and regular expressions by source", () => {
+    const options = { transform: (value: string) => value, include: /\.vue$/ };
+    const first = serializeGenerationInputs(options);
+    const second = serializeGenerationInputs(options);
+    expect(first).toBe(second);
+    expect(first).toContain("fn:");
+    expect(first).toContain("re:");
   });
 });

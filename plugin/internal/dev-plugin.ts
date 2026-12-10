@@ -25,7 +25,7 @@ import {
   loadComponentAnalysisCache,
   saveComponentAnalysisCache,
 } from "../analysis-cache";
-import { isPathWithinDir, resolveComponentNameFromPath, toPosixSlashes } from "../path-utils";
+import { isPathWithinDir, resolveComponentNameFromPath, toPosixSlashes, walkFilesRecursive } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 import { resolveExistingIdBehavior } from "../vue-plugin";
 
@@ -250,35 +250,6 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         }
       };
 
-      const walkFilesRecursive = (rootDir: string): string[] => {
-        const out: string[] = [];
-        const stack: string[] = [rootDir];
-        while (stack.length) {
-          const dir = stack.pop();
-          if (!dir) continue;
-          let entries: Array<fs.Dirent> = [];
-          try {
-            entries = fs.readdirSync(dir, { withFileTypes: true });
-          }
-          catch {
-            continue;
-          }
-
-          for (const ent of entries) {
-            if (ent.isDirectory()) {
-              if (ent.name === "node_modules" || ent.name === ".git" || ent.name === "dist")
-                continue;
-              stack.push(path.join(dir, ent.name));
-              continue;
-            }
-            if (ent.isFile() && ent.name.endsWith(".vue")) {
-              out.push(path.join(dir, ent.name));
-            }
-          }
-        }
-        return out;
-      };
-
       // Wrapper SFCs outside the scanned source dirs still decide which methods a
       // component generates, so their state is part of the analysis cache key.
       const computeWrapperFingerprint = (sourceRoots: string[]): string => {
@@ -291,7 +262,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           if (!fs.existsSync(root))
             continue;
 
-          for (const filePath of walkFilesRecursive(root)) {
+          for (const filePath of walkFilesRecursive(root, name => name.endsWith(".vue"))) {
             if (sourceRoots.some(sourceRoot => isPathWithinDir(filePath, sourceRoot)))
               continue;
 
@@ -451,7 +422,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           if (!fs.existsSync(absDir))
             continue;
 
-          for (const filePath of walkFilesRecursive(absDir)) {
+          for (const filePath of walkFilesRecursive(absDir, name => name.endsWith(".vue"))) {
             const stat = fs.statSync(filePath, { throwIfNoEntry: false });
             if (stat?.isFile())
               files.push({ filePath, mtimeMs: stat.mtimeMs, size: stat.size });

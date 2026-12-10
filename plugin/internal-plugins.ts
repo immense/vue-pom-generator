@@ -25,6 +25,7 @@ interface InternalPluginFactoryOptions {
   getSourceDirs: () => string[];
   getWrapperSearchRoots: () => string[];
   generation: ResolvedGenerationSupportOptions;
+  compilationInputs: string;
   projectRootRef: { current: string };
   basePageClassPath?: string;
   collectSource: (code: string, filename: string) => Promise<void>;
@@ -61,6 +62,7 @@ export function createInternalPlugins(options: InternalPluginFactoryOptions): { 
     getSourceDirs,
     getWrapperSearchRoots,
     generation,
+    compilationInputs,
     projectRootRef,
     basePageClassPath: basePageClassPathOverride,
     loggerRef,
@@ -115,6 +117,7 @@ export function createInternalPlugins(options: InternalPluginFactoryOptions): { 
     basePageClassPath,
     normalizedBasePagePath,
     generation,
+    compilationInputs,
     projectRootRef,
     collectSource,
     generationOnly,

@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { generatedOutputsAreCurrent } from "./generated-outputs";
 import { VUE_POM_GENERATOR_VERSION } from "./generator-version";
-import type { ResolvedGenerationSupportOptions } from "./resolved-generation-options";
+import { isPathWithinDir, walkFilesRecursive } from "./path-utils";
 
 const CACHE_VERSION = 1;
 const cacheDirectoryName = "vue-pom-generator";
@@ -23,8 +23,8 @@ export interface GenerationCacheInput {
   sourceDirs: string[];
   /** Directories that may hold wrapper SFCs outside `sourceDirs`. */
   wrapperSearchRoots: string[];
-  /** Resolved options that change the emitted files. */
-  options: Partial<ResolvedGenerationSupportOptions>;
+  /** Serialized resolved options that change the emitted files, including the consumer's Vue plugin options. */
+  inputs: string;
   /** Individual files outside the scanned directories that the output depends on. */
   extraFiles: string[];
   /** Directories whose complete contents change the emitted imports. */
@@ -33,64 +33,65 @@ export interface GenerationCacheInput {
   outputDirs: string[];
 }
 
+export type GenerationCacheState =
+  | { current: true }
+  | { current: false; reason: "no-cache" | "inputs-changed" | "outputs-missing-or-changed" };
+
 export function getGenerationCachePath(projectRoot: string): string {
   return path.join(projectRoot, "node_modules", ".cache", cacheDirectoryName, cacheFileName);
 }
 
-function walkFiles(rootDir: string, include: (fileName: string) => boolean): string[] {
-  const out: string[] = [];
-  const stack: string[] = [rootDir];
-  while (stack.length) {
-    const dir = stack.pop();
-    if (!dir) continue;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+/**
+ * Serialize the resolved options that change the emitted files. Functions and regular
+ * expressions appear by source, because both change compilation but JSON would drop them.
+ */
+export function serializeGenerationInputs(value: object): string {
+  const seen = new WeakSet<object>();
+  const replacer = <T>(_key: string, item: T): T | string => {
+    if (typeof item === "function")
+      return `fn:${item.toString()}`;
+    if (item instanceof RegExp)
+      return `re:${item.source}/${item.flags}`;
+    if (item !== null && typeof item === "object") {
+      if (seen.has(item))
+        return "[circular]";
+      seen.add(item);
     }
-    catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "dist")
-          continue;
-        stack.push(path.join(dir, entry.name));
-        continue;
-      }
-      if (entry.isFile() && include(entry.name))
-        out.push(path.join(dir, entry.name));
-    }
-  }
-  return out;
-}
-
-function isWithin(filePath: string, dir: string): boolean {
-  const relative = path.relative(path.resolve(dir), path.resolve(filePath));
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+    return item;
+  };
+  return JSON.stringify(value, replacer) ?? "undefined";
 }
 
 function describeFile(filePath: string, projectRoot: string): string {
-  const stat = fs.statSync(filePath, { throwIfNoEntry: false });
-  if (!stat?.isFile())
-    return `${filePath}:missing`;
   // eslint-disable-next-line no-restricted-syntax -- Normalize filesystem separators for a portable fingerprint, not source-code parsing.
   const relative = path.relative(projectRoot, filePath).split(path.sep).join("/");
-  return `${relative}:${stat.mtimeMs}:${stat.size}`;
+  let content: Uint8Array;
+  try {
+    content = fs.readFileSync(filePath);
+  }
+  catch {
+    return `${relative}:unreadable`;
+  }
+  // Content, not mtime and size: a file restored or copied with its timestamps preserved,
+  // or rewritten with the same byte length, must still invalidate the recorded generation.
+  return `${relative}:${createHash("sha256").update(content).digest("hex")}`;
 }
 
 /**
  * Everything the emitted files depend on: the scanned SFCs, wrapper SFCs outside them,
- * custom POM sources, the router entry, and every resolved option. The generator version
- * is included so upgrading the package regenerates instead of keeping stale output.
+ * custom POM sources, the router entry, every resolved option, and the generator version
+ * (so upgrading the package regenerates instead of keeping stale output).
  */
 export function computeGenerationFingerprint(input: GenerationCacheInput): string {
   const parts: string[] = [
     `version=${VUE_POM_GENERATOR_VERSION}`,
-    `options=${JSON.stringify(input.options, (_key, value) => typeof value === "function" ? `fn:${value.toString()}` : value)}`,
+    `inputs=${input.inputs}`,
+    `sourceDirs=${JSON.stringify(input.sourceDirs)}`,
+    `wrapperSearchRoots=${JSON.stringify(input.wrapperSearchRoots)}`,
   ];
 
   const sourceRoots = input.sourceDirs.map(dir => path.resolve(input.projectRoot, dir));
-  for (const filePath of sourceRoots.flatMap(root => walkFiles(root, name => name.endsWith(".vue")))) {
+  for (const filePath of sourceRoots.flatMap(root => walkFilesRecursive(root, name => name.endsWith(".vue")))) {
     parts.push(`source=${describeFile(filePath, input.projectRoot)}`);
   }
 
@@ -98,8 +99,8 @@ export function computeGenerationFingerprint(input: GenerationCacheInput): strin
     const root = path.resolve(input.projectRoot, wrapperRoot);
     if (!fs.existsSync(root))
       continue;
-    for (const filePath of walkFiles(root, name => name.endsWith(".vue"))) {
-      if (sourceRoots.some(sourceRoot => isWithin(filePath, sourceRoot)))
+    for (const filePath of walkFilesRecursive(root, name => name.endsWith(".vue"))) {
+      if (sourceRoots.some(sourceRoot => isPathWithinDir(filePath, sourceRoot)))
         continue;
       parts.push(`wrapper=${describeFile(filePath, input.projectRoot)}`);
     }
@@ -113,7 +114,7 @@ export function computeGenerationFingerprint(input: GenerationCacheInput): strin
     const root = path.resolve(input.projectRoot, dir);
     if (!fs.existsSync(root))
       continue;
-    for (const filePath of walkFiles(root, () => true)) {
+    for (const filePath of walkFilesRecursive(root)) {
       parts.push(`dir=${describeFile(filePath, input.projectRoot)}`);
     }
   }
@@ -144,34 +145,40 @@ function readGenerationCache(cachePath: string, projectRoot: string, warn: (mess
 }
 
 /**
- * True when the previous one-shot generation recorded this exact fingerprint and every file
- * it wrote is still on disk unchanged, so running it again would write the same bytes.
+ * Says whether the previous one-shot generation recorded this exact fingerprint and every file
+ * it wrote is still on disk unchanged, so running it again would write the same bytes. A stale
+ * state carries the check that failed so the caller can explain why it regenerates.
  */
-export function isGenerationCurrent(input: GenerationCacheInput, warn: (message: string) => void): boolean {
+export function getGenerationCacheState(
+  input: GenerationCacheInput,
+  fingerprint: string,
+  warn: (message: string) => void,
+): GenerationCacheState {
   const projectRoot = path.resolve(input.projectRoot);
-  const cachePath = getGenerationCachePath(projectRoot);
-  const cached = readGenerationCache(cachePath, projectRoot, warn);
+  const cached = readGenerationCache(getGenerationCachePath(projectRoot), projectRoot, warn);
   if (!cached)
-    return false;
+    return { current: false, reason: "no-cache" };
 
   const outputDirs = normalizeOutputDirs(input);
   if (cached.outputDirs.length !== outputDirs.length || cached.outputDirs.some((dir, index) => dir !== outputDirs[index]))
-    return false;
+    return { current: false, reason: "inputs-changed" };
 
-  if (cached.fingerprint !== computeGenerationFingerprint(input))
-    return false;
+  if (cached.fingerprint !== fingerprint)
+    return { current: false, reason: "inputs-changed" };
 
-  return outputDirs.every(dir => generatedOutputsAreCurrent(dir, warn));
+  return outputDirs.every(dir => generatedOutputsAreCurrent(dir, warn))
+    ? { current: true }
+    : { current: false, reason: "outputs-missing-or-changed" };
 }
 
-/** Record a completed generation so the next call with identical inputs can be skipped. */
-export function recordGenerationFingerprint(input: GenerationCacheInput, warn: (message: string) => void): void {
+/** Record a completed generation. `fingerprint` must be the value computed from the inputs the build read. */
+export function recordGenerationFingerprint(input: GenerationCacheInput, fingerprint: string, warn: (message: string) => void): void {
   const projectRoot = path.resolve(input.projectRoot);
   const cachePath = getGenerationCachePath(projectRoot);
   const file: GenerationCacheFile = {
     version: CACHE_VERSION,
     projectRoot,
-    fingerprint: computeGenerationFingerprint(input),
+    fingerprint,
     outputDirs: normalizeOutputDirs(input),
   };
   try {
