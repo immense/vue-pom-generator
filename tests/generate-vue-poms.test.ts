@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import { build } from "vite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateVuePoms, vuePomGenerator, type VuePomGeneratorPluginOptions } from "../index";
 
 describe("generateVuePoms", () => {
@@ -309,5 +309,30 @@ describe("generateVuePoms", () => {
     })).rejects.toThrow("build failed");
     expect(read(manifestPath)).toBe(manifest);
     expect(exists("tests/playwright/__generated__/SaveButton.g.ts")).toBe(true);
+  });
+
+  it("skips a repeated one-shot generation and regenerates after a source change", async () => {
+    const generateWithInfoLogging = () => generateVuePoms(
+      { ...options, logging: { verbosity: "info" } },
+      { root, logLevel: "info" },
+    );
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await generateWithInfoLogging();
+      expect(logged.mock.calls.map(call => String(call[0])).join("\n")).not.toContain("skipping generation");
+
+      logged.mockClear();
+      await generateWithInfoLogging();
+      expect(logged.mock.calls.map(call => String(call[0])).join("\n")).toContain("generated outputs are up to date; skipping generation");
+
+      logged.mockClear();
+      write("src/components/SaveButton.vue", `<script setup lang="ts">\nconst save = () => {};\nconst close = () => {};\n</script>\n<template>\n<button @click="save" aria-label="Save changes">Save</button>\n<button @click="close" aria-label="Close">Close</button>\n</template>`);
+      await generateWithInfoLogging();
+      expect(logged.mock.calls.map(call => String(call[0])).join("\n")).not.toContain("skipping generation");
+      expect(read("tests/playwright/__generated__/SaveButton.g.ts")).toContain("clickClose");
+    }
+    finally {
+      logged.mockRestore();
+    }
   });
 });

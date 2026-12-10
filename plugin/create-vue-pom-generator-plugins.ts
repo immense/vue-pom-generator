@@ -8,6 +8,7 @@ import type { PluginOption, ResolvedConfig } from "vite";
 import type { VuePomGeneratorLogger, VuePomGeneratorVerbosity } from "./logger";
 import { createLogger } from "./logger";
 import { loadNuxtProjectDiscovery } from "./nuxt-discovery";
+import { serializeGenerationInputs } from "./generation-cache";
 import { resolveGenerationSupportOptions } from "./resolved-generation-options";
 import { applyNuxtDiscoveryToInjectionOptions, resolveInjectionSupportOptions } from "./resolved-injection-options";
 import { createInternalPlugins } from "./internal-plugins";
@@ -421,6 +422,10 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
     routerModuleShims,
   });
 
+  // The SFC compilation that produces the emitted metadata runs with the consumer's Vue plugin
+  // options, so a change to either set must invalidate the one-shot generation cache.
+  const compilationInputs = serializeGenerationInputs({ generation: resolvedGenerationOptions, vueOptions });
+
   const basePageClassPathOverride = generationOptions?.basePageClassPath;
   const getPageDirs = () => resolvedInjectionOptionsRef.current.pageDirs;
   const getViewsDir = () => getPageDirs()[0] ?? "src/views";
@@ -575,6 +580,7 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
     getSourceDirs,
     getWrapperSearchRoots: getWrapperSearchRootsAbs,
     generation: resolvedGenerationOptions,
+    compilationInputs,
     collectSource,
     isFileInScope,
     generationOnly,

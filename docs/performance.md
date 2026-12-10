@@ -65,6 +65,24 @@ Vite's own `ready in` line includes route introspection and, when
 default the scan and generation run in the background, so `ready in` no longer
 waits for them; the `startup total` line then appears after the server starts.
 
+## One-shot generation with unchanged inputs
+
+`generateVuePoms()` is often awaited by a consumer's `vite.config.ts` before a type checker
+starts, so it runs on every dev-server start even when nothing changed. After a successful
+generation it records a fingerprint of its inputs — the scanned SFCs, wrapper SFCs outside the
+scanned directories, custom POM sources, the router entry, the resolved options, and the
+installed package version — in
+`node_modules/.cache/vue-pom-generator/generation-v1-<digest>.json`, where `<digest>` is the
+first 12 characters of a SHA-256 hash of the resolved options. Two configs in one checkout
+therefore keep separate records instead of invalidating each other's.
+
+The next call with the same fingerprint, and every file the previous run wrote still on disk with
+the same bytes, logs `generated outputs are up to date; skipping generation` and writes nothing.
+Editing any input, deleting or editing an output, or upgrading this package makes the next call
+generate again. Changing the resolved options writes to a different file, so that call also
+generates. To force a regeneration, delete the record for those options, or the whole
+`node_modules/.cache/vue-pom-generator` directory.
+
 ## Current work
 
 Startup cost is tracked in

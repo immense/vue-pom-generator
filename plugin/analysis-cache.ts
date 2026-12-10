@@ -30,8 +30,13 @@ const CACHE_VERSION = 3;
 const cacheDirectoryName = "vue-pom-generator";
 const cacheFileName = `component-analysis-v${CACHE_VERSION}.bin`;
 
+/** Path of a cache file this plugin keeps under the project's node_modules. */
+export function getVuePomGeneratorCachePath(projectRoot: string, fileName: string): string {
+  return path.join(projectRoot, "node_modules", ".cache", cacheDirectoryName, fileName);
+}
+
 export function getComponentAnalysisCachePath(projectRoot: string): string {
-  return path.join(projectRoot, "node_modules", ".cache", cacheDirectoryName, cacheFileName);
+  return getVuePomGeneratorCachePath(projectRoot, cacheFileName);
 }
 
 function removeFile(filePath: string, warn: (message: string) => void): void {

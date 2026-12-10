@@ -45,6 +45,37 @@ function isNormalizedPathWithinDir(filePathAbs: string, dirPathAbs: string, path
   return normalizedFileAbs === normalizedDirAbs || normalizedFileAbs.startsWith(`${normalizedDirAbs}${pathImpl.sep}`);
 }
 
+/**
+ * Walk `rootDir` recursively, skipping `node_modules`, `.git`, `dist` and directories that
+ * cannot be read. Returns absolute file paths whose file name passes `include`.
+ */
+export function walkFilesRecursive(rootDir: string, include: (fileName: string) => boolean = () => true): string[] {
+  const out: string[] = [];
+  const stack: string[] = [rootDir];
+  while (stack.length) {
+    const dir = stack.pop();
+    if (!dir) continue;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    }
+    catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "dist")
+          continue;
+        stack.push(path.join(dir, entry.name));
+        continue;
+      }
+      if (entry.isFile() && include(entry.name))
+        out.push(path.join(dir, entry.name));
+    }
+  }
+  return out;
+}
+
 export function isPathWithinDir(filePathAbs: string, dirPathAbs: string): boolean {
   const fileAbs = path.resolve(filePathAbs);
   const dirAbs = path.resolve(dirPathAbs);
