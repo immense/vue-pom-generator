@@ -4,6 +4,7 @@ import type { PluginOption } from "vite";
 
 import type { ElementMetadata } from "../metadata-collector";
 import type { IComponentDependencies, NativeWrappersMap } from "../utils";
+import type { IncludeFilePredicate } from "./types";
 import type { VuePomGeneratorLogger } from "./logger";
 import type { ResolvedGenerationSupportOptions } from "./resolved-generation-options";
 import { createBuildProcessorPlugin } from "./internal/build-plugin";
@@ -12,7 +13,7 @@ import { createTestIdsVirtualModulesPlugin } from "./internal/virtual-modules";
 import { createAnnotatorSourcePlugin, createAnnotatorUiPlugin } from "./runtime/annotator/plugin";
 
 interface InternalPluginFactoryOptions {
-  includeFile?: (absolutePath: string) => boolean;
+  includeFile?: IncludeFilePredicate;
   componentHierarchyMap: Map<string, IComponentDependencies>;
   elementMetadata: Map<string, Map<string, ElementMetadata>>;
   vueFilesPathMap: Map<string, string>;

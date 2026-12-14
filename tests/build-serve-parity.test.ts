@@ -176,16 +176,21 @@ describe("build–serve parity: dev plugin integration", () => {
     }
   });
 
-  it.each(["add", "unlink"])("reports a file filter error during watcher %s", async (event) => {
+  it.each(["add", "unlink", "hmr"])("reports a file filter error during %s", async (event) => {
     const { projectRoot, cleanup } = createTmpProjectWithSfc("<template><button /></template>", "Existing.vue");
     try {
-      const { server } = await startDevPlugin(projectRoot, {
+      const { plugin, server } = await startDevPlugin(projectRoot, {
         includeFile(file) {
           if (path.basename(file) === "New.vue") throw new Error("filter error");
           return true;
         },
       });
       const file = path.join(projectRoot, "src/components/New.vue");
+      if (event === "hmr") {
+        expect(() => hookFn(plugin.handleHotUpdate)?.({ file } as HmrContext))
+          .toThrow(`[vue-pom-generator] dev generation failed during HMR ${file}: filter error`);
+        return;
+      }
       getWatcherHandler(server, event)(file);
       await vi.waitFor(() => expect(server.config.logger.error).toHaveBeenCalledWith(
         expect.stringContaining(`watcher ${event} ${file}: Error: filter error`),

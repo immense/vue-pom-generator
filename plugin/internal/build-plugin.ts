@@ -10,12 +10,13 @@ import type { ElementMetadata } from "../../metadata-collector";
 import { introspectRouterForPlugins } from "./route-introspection";
 import type { IComponentDependencies, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
+import type { IncludeFilePredicate } from "../types";
 import type { VuePomGeneratorLogger } from "../logger";
 import { resolveComponentNameFromPath, safeRealpath } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 
 interface BuildProcessorOptions {
-  includeFile?: (absolutePath: string) => boolean;
+  includeFile?: IncludeFilePredicate;
   componentHierarchyMap: Map<string, IComponentDependencies>;
   elementMetadata: Map<string, Map<string, ElementMetadata>>;
   vueFilesPathMap: Map<string, string>;

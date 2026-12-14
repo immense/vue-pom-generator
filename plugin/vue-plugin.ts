@@ -19,10 +19,10 @@ import type { IComponentDependencies, NativeWrappersMap } from "../utils";
 
 import type { VuePomGeneratorLogger } from "./logger";
 import { isFileInConfiguredSourceScope, resolveComponentNameFromPath, safeRealpath, toPosixSlashes } from "./path-utils";
-import type { ExistingIdBehavior, ExistingIdBehaviorConfig, MissingSemanticNameBehavior, PomNameCollisionBehavior } from "./types";
+import type { ExistingIdBehavior, ExistingIdBehaviorConfig, IncludeFilePredicate, MissingSemanticNameBehavior, PomNameCollisionBehavior } from "./types";
 
 interface InternalFactoryOptions {
-  includeFile?: (absolutePath: string) => boolean;
+  includeFile?: IncludeFilePredicate;
   vueOptions?: VuePluginOptions;
   existingIdBehavior: ExistingIdBehaviorConfig;
   nameCollisionBehavior: PomNameCollisionBehavior;

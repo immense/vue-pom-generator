@@ -36,6 +36,7 @@ export type {
   ExistingIdBehavior,
   ExistingIdBehaviorByComponent,
   ExistingIdBehaviorConfig,
+  IncludeFilePredicate,
   MissingSemanticNameBehavior,
   NuxtPomGeneratorPluginOptions,
   PomGeneratorPluginOptions,

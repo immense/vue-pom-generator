@@ -18,7 +18,7 @@ import type { IComponentDependencies, NativeWrappersMap, RouterIntrospectionResu
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
 import { invalidateWrapperContractForFile, resetWrapperContractCaches } from "../../wrapper-contract";
 import type { VuePomGeneratorLogger } from "../logger";
-import { VUE_POM_GENERATOR_READY_EVENT } from "../types";
+import { type IncludeFilePredicate, VUE_POM_GENERATOR_READY_EVENT } from "../types";
 import type { CachedComponentAnalysis } from "../analysis-cache";
 import {
   getComponentAnalysisCachePath,
@@ -30,7 +30,7 @@ import type { ResolvedGenerationSupportOptions } from "../resolved-generation-op
 import { resolveExistingIdBehavior } from "../vue-plugin";
 
 interface DevProcessorOptions {
-  includeFile?: (absolutePath: string) => boolean;
+  includeFile?: IncludeFilePredicate;
   elementMetadata: Map<string, Map<string, ElementMetadata>>;
   nativeWrappers: NativeWrappersMap;
   optionKeyAttribute: Record<string, string>;
@@ -135,7 +135,14 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       if (!isContainedInScanDirs(ctx.file))
         return;
 
-      scheduleVueFileRegen(ctx.file, "hmr");
+      try {
+        scheduleVueFileRegen(ctx.file, "hmr");
+      } catch (cause) {
+        throw new Error(
+          `[vue-pom-generator] dev generation failed during HMR ${ctx.file}: ${cause instanceof Error ? cause.message : String(cause)}`,
+          { cause },
+        );
+      }
     },
 
     async configureServer(server: ViteDevServer) {
