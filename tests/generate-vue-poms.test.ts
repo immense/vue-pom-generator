@@ -43,6 +43,40 @@ describe("generateVuePoms", () => {
     expect(read("dist/keep.txt")).toBe("existing app assets");
   });
 
+  it("uses the same file filter for one-shot output and compiled Vue templates", async () => {
+    root = fs.realpathSync(root);
+    const included = path.join(root, "src/components/SaveButton.vue");
+    const excluded = path.join(root, "src/components/OtherButton.vue");
+    write("src/components/OtherButton.vue", '<template><button @click="cancel()">Cancel</button></template>');
+
+    await generate();
+    expect(exists("tests/playwright/__generated__/OtherButton.g.ts")).toBe(true);
+
+    options.injection = { includeFile: file => file === included };
+    await generate();
+    const outputDir = "tests/playwright/__generated__";
+    expect(read(`${outputDir}/SaveButton.g.ts`)).toContain("clickSave");
+    expect(exists(`${outputDir}/OtherButton.g.ts`)).toBe(false);
+    expect(read(`${outputDir}/pom-manifest.g.ts`)).not.toContain("OtherButton");
+
+    await build({
+      configFile: false, root, logLevel: "silent", plugins: vuePomGenerator(options),
+      build: {
+        minify: false,
+        rollupOptions: {
+          input: { included, excluded },
+          external: ["vue"],
+          output: { entryFileNames: "[name].js" },
+          preserveEntrySignatures: "strict",
+        },
+      },
+    });
+    expect(read("dist/included.js")).toContain("SaveButton-Save-button");
+    expect(read("dist/excluded.js")).toContain("Cancel");
+    expect(read("dist/excluded.js")).not.toContain("data-testid");
+    expect(exists(`${outputDir}/OtherButton.g.ts`)).toBe(false);
+  });
+
   it("registers configured custom POMs as fixtures", async () => {
     write("tests/playwright/pom/custom/SettingsPanel.ts", "export class SettingsPanel { constructor(public page: unknown) {} }\n");
     if (!options.generation) throw new Error("test requires generation");

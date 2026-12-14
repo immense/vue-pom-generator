@@ -15,6 +15,7 @@ import { resolveComponentNameFromPath } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 
 interface BuildProcessorOptions {
+  includeFile?: (absolutePath: string) => boolean;
   componentHierarchyMap: Map<string, IComponentDependencies>;
   elementMetadata: Map<string, Map<string, ElementMetadata>>;
   vueFilesPathMap: Map<string, string>;
@@ -172,6 +173,8 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
 
       for (const filePath of walkFilesRecursive(absDir)) {
         const absolutePath = path.resolve(filePath);
+        if (options.includeFile && !options.includeFile(absolutePath))
+          continue;
         const componentName = resolveComponentNameFromPath({
           filename: absolutePath,
           projectRoot: projectRootRef.current,
@@ -285,7 +288,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
       await supplementHierarchyFromFilesystem();
 
       const metrics = summarizeHierarchyMap(componentHierarchyMap);
-      if (!generationOnly && metrics.dataTestIdCount <= 0) {
+      if (!generationOnly && !options.includeFile && metrics.dataTestIdCount <= 0) {
         // Skip generation rather than overwriting an existing aggregated file with selector-less output.
         return;
       }

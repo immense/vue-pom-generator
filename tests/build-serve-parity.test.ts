@@ -136,6 +136,38 @@ describe("build–serve parity: dev plugin integration", () => {
     compileSpy.mockRestore();
   });
 
+  it("filters startup, hot updates and newly discovered components by absolute path", async () => {
+    const { projectRoot, cleanup } = createTmpProjectWithSfc(
+      '<template><button @click="save()">Save</button></template>',
+      "Included.vue",
+    );
+    const componentDir = path.join(projectRoot, "src", "components");
+    const included = path.join(componentDir, "Included.vue");
+    const excluded = path.join(componentDir, "Excluded.vue");
+    const extra = path.join(componentDir, "Extra.vue");
+    const invalid = '<template><button data-testid="manual" @click="edit()">Edit</button></template>';
+    fs.writeFileSync(excluded, invalid);
+
+    try {
+      const { plugin, server } = await startDevPlugin(projectRoot, { includeFile: file => file === included });
+      expect([...latestGenerationSnapshot().keys()]).toEqual(["Included"]);
+
+      fs.writeFileSync(extra, invalid);
+      getWatcherHandler(server, "add")(extra);
+      await hookFn(plugin.handleHotUpdate)?.({ file: excluded } as HmrContext);
+      fs.writeFileSync(included, '<template><button @click="publish()">Publish</button></template>');
+      await hookFn(plugin.handleHotUpdate)?.({ file: included } as HmrContext);
+      await vi.waitFor(() => {
+        const entries = latestGenerationSnapshot().get("Included")!.dataTestIdSet;
+        expect(Array.from(entries, entry => entry.pom?.generatedActionName)).toContain("clickPublish");
+      }, { timeout: 3000 });
+      expect([...latestGenerationSnapshot().keys()]).toEqual(["Included"]);
+      expect(server.config.logger.error).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+    }
+  });
+
   it("passes bindingMetadata and inline:true for <script setup> components", async () => {
     const { projectRoot, cleanup } = createTmpProjectWithSfc(
       `<script setup lang="ts">

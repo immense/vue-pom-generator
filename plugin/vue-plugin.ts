@@ -22,6 +22,7 @@ import { isFileInConfiguredSourceScope, resolveComponentNameFromPath, toPosixSla
 import type { ExistingIdBehavior, ExistingIdBehaviorConfig, MissingSemanticNameBehavior, PomNameCollisionBehavior } from "./types";
 
 interface InternalFactoryOptions {
+  includeFile?: (absolutePath: string) => boolean;
   vueOptions?: VuePluginOptions;
   existingIdBehavior: ExistingIdBehaviorConfig;
   nameCollisionBehavior: PomNameCollisionBehavior;
@@ -191,7 +192,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
       loggerRef.current.debug(`[isFileInScope] REJECTED: ${absFilename} (Clean: ${cleanPath})`);
     }
 
-    return matched;
+    return matched && (options.includeFile?.(path.resolve(projectRoot, cleanPath)) ?? true);
   };
 
   // plugin-vue can resolve a different Vue peer installation. Normalize its public

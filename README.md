@@ -1529,6 +1529,23 @@ The sections below follow the actual `VuePomGeneratorPluginOptions` shape from `
   injection: { attribute: "data-qa" }
   ```
 
+#### `injection.includeFile`
+
+To instrument selected Vue components, supply a predicate that takes the absolute SFC path. It narrows the configured source directories or the directories discovered by Nuxt. The compiler injects test IDs into matching files, and the generator scans those files for page object actions. Route discovery still sees the full router, and wrapper inference can read components used by the selected files. Omit the predicate to instrument all files in scope.
+
+```ts
+import { fileURLToPath } from "node:url";
+
+const pilotFiles = new Set([
+  fileURLToPath(new URL("./components/CompanyDetails.vue", import.meta.url)),
+  fileURLToPath(new URL("./components/SavedViewsMenu.vue", import.meta.url)),
+]);
+
+const pomConfig = defineNuxtPomGeneratorConfig({
+  injection: { includeFile: filename => pilotFiles.has(filename) },
+});
+```
+
 #### `injection.viewsDir`
 
 - **What it does:** Tells the generator which directory marks a Vue file as a “view” rather than a reusable component.

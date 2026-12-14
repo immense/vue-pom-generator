@@ -30,6 +30,7 @@ import type { ResolvedGenerationSupportOptions } from "../resolved-generation-op
 import { resolveExistingIdBehavior } from "../vue-plugin";
 
 interface DevProcessorOptions {
+  includeFile?: (absolutePath: string) => boolean;
   elementMetadata: Map<string, Map<string, ElementMetadata>>;
   nativeWrappers: NativeWrappersMap;
   optionKeyAttribute: Record<string, string>;
@@ -55,6 +56,7 @@ interface DevProcessorOptions {
 
 export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOption {
   const {
+    includeFile = () => true,
     elementMetadata,
     nativeWrappers,
     optionKeyAttribute,
@@ -279,9 +281,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         return out;
       };
 
-      // Wrapper SFCs outside the scanned source dirs still decide which methods a
+      // Wrapper SFCs outside the scanned set still decide which methods a
       // component generates, so their state is part of the analysis cache key.
-      const computeWrapperFingerprint = (sourceRoots: string[]): string => {
+      const computeWrapperFingerprint = (scannedPaths: Set<string>): string => {
         const parts: string[] = [];
         const wrapperRoots = Array.from(new Set(
           getWrapperSearchRoots().map(root => path.resolve(resolveProjectPath(root))),
@@ -292,7 +294,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
             continue;
 
           for (const filePath of walkFilesRecursive(root)) {
-            if (sourceRoots.some(sourceRoot => isPathWithinDir(filePath, sourceRoot)))
+            if (scannedPaths.has(filePath))
               continue;
 
             const stat = fs.statSync(filePath, { throwIfNoEntry: false });
@@ -452,6 +454,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
             continue;
 
           for (const filePath of walkFilesRecursive(absDir)) {
+            if (!includeFile(filePath))
+              continue;
+
             const stat = fs.statSync(filePath, { throwIfNoEntry: false });
             if (stat?.isFile())
               files.push({ filePath, mtimeMs: stat.mtimeMs, size: stat.size });
@@ -460,7 +465,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
         const totalVueFiles = files.length;
         const cachePath = getComponentAnalysisCachePath(projectRootRef.current);
-        const cacheFingerprint = `${computeWrapperFingerprint(sourceRoots)}|options=${computeAnalysisOptionsFingerprint()}`;
+        const cacheFingerprint = `${computeWrapperFingerprint(new Set(files.map(file => file.filePath)))}|options=${computeAnalysisOptionsFingerprint()}`;
         const warnCache = (message: string) => loggerRef.current.warn(message);
         const cached = loadComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, warnCache);
         // Any added, removed or edited file invalidates the whole snapshot: a change to a
@@ -661,6 +666,8 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         // A wrapper contract is derived from the SFC source, so a changed file must not
         // serve a cached contract to the next compilation or generation pass.
         invalidateWrapperContractForFile(filePath);
+        if (!includeFile(path.resolve(filePath)))
+          return;
         pendingChangedVueFiles.add(filePath);
         logDebug(`queued(${source}): files=${pendingChangedVueFiles.size} deleted=${pendingDeletedComponents.size}`);
         scheduleAggregatedRegen();
@@ -772,6 +779,8 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           // Nuxt routes are derived from page files, so a new page changes them.
           if (routerType === "nuxt")
             markRouteMetaStale();
+          if (!includeFile(path.resolve(p)))
+            return;
           pendingChangedVueFiles.add(p);
           scheduleAggregatedRegen();
         })();
@@ -792,6 +801,8 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           if (routerType === "nuxt")
             markRouteMetaStale();
           const absolutePath = path.resolve(p);
+          if (!filePathToComponentName.has(absolutePath) && !includeFile(absolutePath))
+            return;
           const componentName = getComponentNameForFile(absolutePath);
           filePathToComponentName.delete(absolutePath);
           pendingDeletedComponents.add(componentName);
