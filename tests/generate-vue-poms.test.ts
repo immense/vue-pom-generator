@@ -44,15 +44,16 @@ describe("generateVuePoms", () => {
   });
 
   it("uses the same file filter for one-shot output and compiled Vue templates", async () => {
-    root = fs.realpathSync(root);
-    const included = path.join(root, "src/components/SaveButton.vue");
+    const included = fs.realpathSync(path.join(root, "src/components/SaveButton.vue"));
+    const linkedSources = path.join(root, "linked-src");
+    fs.symlinkSync(path.join(root, "src"), linkedSources, "junction");
     const excluded = path.join(root, "src/components/OtherButton.vue");
     write("src/components/OtherButton.vue", '<template><button @click="cancel()">Cancel</button></template>');
 
     await generate();
     expect(exists("tests/playwright/__generated__/OtherButton.g.ts")).toBe(true);
 
-    options.injection = { includeFile: file => file === included };
+    options.injection = { componentDirs: [path.join(linkedSources, "components")], includeFile: file => file === included };
     await generate();
     const outputDir = "tests/playwright/__generated__";
     expect(read(`${outputDir}/SaveButton.g.ts`)).toContain("clickSave");

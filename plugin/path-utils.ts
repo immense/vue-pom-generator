@@ -83,6 +83,7 @@ export interface FileInConfiguredSourceScopeOptions {
   sourceDirs: string[];
   extraRoots?: string[];
   pathImpl?: ScopePathApi;
+  resolveSymlinks?: boolean;
 }
 
 /**
@@ -158,7 +159,9 @@ export function isFileInConfiguredSourceScope(options: FileInConfiguredSourceSco
   }
 
   const normalizedViewsDirAbs = normalizeScopePath(viewsDirAbs, pathImpl);
-  if (isNormalizedPathWithinDir(normalizedAbsFilename, normalizedViewsDirAbs, pathImpl)) {
+  const scopeFilename = options.resolveSymlinks ? safeRealpath(normalizedAbsFilename) : normalizedAbsFilename;
+  const within = (dir: string) => isNormalizedPathWithinDir(scopeFilename, options.resolveSymlinks ? safeRealpath(dir) : dir, pathImpl);
+  if (within(normalizedViewsDirAbs)) {
     return true;
   }
 
@@ -170,14 +173,14 @@ export function isFileInConfiguredSourceScope(options: FileInConfiguredSourceSco
   return sourceDirs.some((dir) => {
     return rootsToTry.some((root) => {
       const normalizedAbsDir = normalizeScopePath(pathImpl.resolve(root, dir), pathImpl);
-      if (isNormalizedPathWithinDir(normalizedAbsFilename, normalizedAbsDir, pathImpl)) {
+      if (within(normalizedAbsDir)) {
         return true;
       }
 
       if (dir.startsWith("app/") && pathImpl.basename(root) === "app") {
         const relativeDir = dir.substring(4);
         const normalizedAbsDirAlt = normalizeScopePath(pathImpl.resolve(root, relativeDir), pathImpl);
-        return isNormalizedPathWithinDir(normalizedAbsFilename, normalizedAbsDirAlt, pathImpl);
+        return within(normalizedAbsDirAlt);
       }
 
       return false;

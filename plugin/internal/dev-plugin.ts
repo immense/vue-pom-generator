@@ -25,7 +25,7 @@ import {
   loadComponentAnalysisCache,
   saveComponentAnalysisCache,
 } from "../analysis-cache";
-import { isPathWithinDir, resolveComponentNameFromPath, toPosixSlashes } from "../path-utils";
+import { isPathWithinDir, resolveComponentNameFromPath, safeRealpath, toPosixSlashes } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 import { resolveExistingIdBehavior } from "../vue-plugin";
 
@@ -111,11 +111,12 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
     const candidates = getProjectRootCandidates().map(root => path.resolve(root, maybePath));
     return candidates.find(candidate => fs.existsSync(candidate)) ?? candidates[0]!;
   };
+  const resolveSourcePath = (filePath: string) => options.includeFile ? safeRealpath(path.resolve(filePath)) : path.resolve(filePath);
   const getSourceDirRoots = () => Array.from(new Set(
-    getProjectRootCandidates().flatMap(root => getSourceDirs().map(dir => path.resolve(root, dir))),
+    getProjectRootCandidates().flatMap(root => getSourceDirs().map(dir => resolveSourcePath(path.resolve(root, dir)))),
   ));
   const isContainedInScanDirs = (filePath: string) => {
-    const absolutePath = path.resolve(filePath);
+    const absolutePath = resolveSourcePath(filePath);
     return getSourceDirRoots().some(scanDirAbs => isPathWithinDir(absolutePath, scanDirAbs));
   };
 
@@ -139,8 +140,8 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
     async configureServer(server: ViteDevServer) {
       const renderCache = new TypeScriptRenderCache();
-      const getViewsDirAbs = () => resolveProjectPath(getViewsDir());
-      const getPageDirsAbs = () => getPageDirs().map(dir => resolveProjectPath(dir));
+      const getViewsDirAbs = () => resolveSourcePath(resolveProjectPath(getViewsDir()));
+      const getPageDirsAbs = () => getPageDirs().map(dir => resolveSourcePath(resolveProjectPath(dir)));
 
       // Router introspection (dev-server): mirror the buildStart behavior.
       let routeMetaByComponent: Record<string, RouteMeta> | undefined;
@@ -286,7 +287,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       const computeWrapperFingerprint = (scannedPaths: Set<string>): string => {
         const parts: string[] = [];
         const wrapperRoots = Array.from(new Set(
-          getWrapperSearchRoots().map(root => path.resolve(resolveProjectPath(root))),
+          getWrapperSearchRoots().map(root => resolveSourcePath(resolveProjectPath(root))),
         )).sort();
 
         for (const root of wrapperRoots) {
@@ -665,10 +666,11 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       scheduleVueFileRegenLocal = (filePath: string, source: "hmr" | "fs") => {
         // A wrapper contract is derived from the SFC source, so a changed file must not
         // serve a cached contract to the next compilation or generation pass.
-        invalidateWrapperContractForFile(filePath);
-        if (!includeFile(path.resolve(filePath)))
+        const absolutePath = resolveSourcePath(filePath);
+        invalidateWrapperContractForFile(absolutePath);
+        if (!includeFile(absolutePath))
           return;
-        pendingChangedVueFiles.add(filePath);
+        pendingChangedVueFiles.add(absolutePath);
         logDebug(`queued(${source}): files=${pendingChangedVueFiles.size} deleted=${pendingDeletedComponents.size}`);
         scheduleAggregatedRegen();
       };
@@ -779,11 +781,14 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           // Nuxt routes are derived from page files, so a new page changes them.
           if (routerType === "nuxt")
             markRouteMetaStale();
-          if (!includeFile(path.resolve(p)))
+          const absolutePath = resolveSourcePath(p);
+          if (!includeFile(absolutePath))
             return;
-          pendingChangedVueFiles.add(p);
+          pendingChangedVueFiles.add(absolutePath);
           scheduleAggregatedRegen();
-        })();
+        })().catch((error) => {
+          logGenerationFailure(`watcher add ${p}`, error instanceof Error ? error : String(error));
+        });
       });
 
       server.watcher.on("unlink", (p) => {
@@ -800,14 +805,16 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           resetWrapperContractCaches();
           if (routerType === "nuxt")
             markRouteMetaStale();
-          const absolutePath = path.resolve(p);
+          const absolutePath = resolveSourcePath(p);
           if (!filePathToComponentName.has(absolutePath) && !includeFile(absolutePath))
             return;
           const componentName = getComponentNameForFile(absolutePath);
           filePathToComponentName.delete(absolutePath);
           pendingDeletedComponents.add(componentName);
           scheduleAggregatedRegen();
-        })();
+        })().catch((error) => {
+          logGenerationFailure(`watcher unlink ${p}`, error instanceof Error ? error : String(error));
+        });
       });
 
       setTimeout(() => {

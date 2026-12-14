@@ -1531,14 +1531,14 @@ The sections below follow the actual `VuePomGeneratorPluginOptions` shape from `
 
 #### `injection.includeFile`
 
-To instrument selected Vue components, supply a predicate that takes the absolute SFC path. It narrows the configured source directories or the directories discovered by Nuxt. The compiler injects test IDs into matching files, and the generator scans those files for page object actions. Route discovery still sees the full router, and wrapper inference can read components used by the selected files. Omit the predicate to instrument all files in scope.
+To instrument selected Vue components, supply a predicate that takes the absolute SFC path with symlinks resolved. It narrows the configured source directories or the directories discovered by Nuxt. The compiler injects test IDs into matching files, and the generator scans those files for page object actions. Route discovery still sees the full router, and wrapper inference can read components used by the selected files. Omit the predicate to instrument all files in scope.
 
 ```ts
-import { fileURLToPath } from "node:url";
+import { realpathSync } from "node:fs";
 
 const pilotFiles = new Set([
-  fileURLToPath(new URL("./components/CompanyDetails.vue", import.meta.url)),
-  fileURLToPath(new URL("./components/SavedViewsMenu.vue", import.meta.url)),
+  realpathSync(new URL("./components/CompanyDetails.vue", import.meta.url)),
+  realpathSync(new URL("./components/SavedViewsMenu.vue", import.meta.url)),
 ]);
 
 const pomConfig = defineNuxtPomGeneratorConfig({

@@ -176,7 +176,7 @@ export interface VuePomGeneratorPluginOptions {
    * Configuration for injecting/deriving test ids from Vue templates.
    */
   injection?: {
-    /** Select which discovered Vue SFCs to instrument and analyze, by absolute filename. */
+    /** Select which discovered Vue SFCs to instrument and analyze, by absolute filename with symlinks resolved. */
     includeFile?: (absolutePath: string) => boolean;
 
     /**

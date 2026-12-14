@@ -11,7 +11,7 @@ import { introspectRouterForPlugins } from "./route-introspection";
 import type { IComponentDependencies, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
 import type { VuePomGeneratorLogger } from "../logger";
-import { resolveComponentNameFromPath } from "../path-utils";
+import { resolveComponentNameFromPath, safeRealpath } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 
 interface BuildProcessorOptions {
@@ -171,7 +171,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         continue;
       sourceDirectories++;
 
-      for (const filePath of walkFilesRecursive(absDir)) {
+      for (const filePath of walkFilesRecursive(options.includeFile ? safeRealpath(absDir) : absDir)) {
         const absolutePath = path.resolve(filePath);
         if (options.includeFile && !options.includeFile(absolutePath))
           continue;

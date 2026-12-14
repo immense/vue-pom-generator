@@ -142,14 +142,19 @@ describe("build–serve parity: dev plugin integration", () => {
       "Included.vue",
     );
     const componentDir = path.join(projectRoot, "src", "components");
-    const included = path.join(componentDir, "Included.vue");
+    const included = fs.realpathSync(path.join(componentDir, "Included.vue"));
     const excluded = path.join(componentDir, "Excluded.vue");
     const extra = path.join(componentDir, "Extra.vue");
     const invalid = '<template><button data-testid="manual" @click="edit()">Edit</button></template>';
     fs.writeFileSync(excluded, invalid);
 
     try {
-      const { plugin, server } = await startDevPlugin(projectRoot, { includeFile: file => file === included });
+      const linkedSources = path.join(projectRoot, "linked-src");
+      fs.symlinkSync(path.join(projectRoot, "src"), linkedSources, "junction");
+      const { plugin, server } = await startDevPlugin(projectRoot, {
+        getSourceDirs: () => [path.join(linkedSources, "components")],
+        includeFile: file => file === included,
+      });
       expect([...latestGenerationSnapshot().keys()]).toEqual(["Included"]);
 
       fs.writeFileSync(extra, invalid);
@@ -162,7 +167,29 @@ describe("build–serve parity: dev plugin integration", () => {
         expect(Array.from(entries, entry => entry.pom?.generatedActionName)).toContain("clickPublish");
       }, { timeout: 3000 });
       expect([...latestGenerationSnapshot().keys()]).toEqual(["Included"]);
+      fs.unlinkSync(included);
+      getWatcherHandler(server, "unlink")(included);
+      await vi.waitFor(() => expect(latestGenerationSnapshot().size).toBe(0), { timeout: 3000 });
       expect(server.config.logger.error).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.each(["add", "unlink"])("reports a file filter error during watcher %s", async (event) => {
+    const { projectRoot, cleanup } = createTmpProjectWithSfc("<template><button /></template>", "Existing.vue");
+    try {
+      const { server } = await startDevPlugin(projectRoot, {
+        includeFile(file) {
+          if (path.basename(file) === "New.vue") throw new Error("filter error");
+          return true;
+        },
+      });
+      const file = path.join(projectRoot, "src/components/New.vue");
+      getWatcherHandler(server, event)(file);
+      await vi.waitFor(() => expect(server.config.logger.error).toHaveBeenCalledWith(
+        expect.stringContaining(`watcher ${event} ${file}: Error: filter error`),
+      ));
     } finally {
       cleanup();
     }
