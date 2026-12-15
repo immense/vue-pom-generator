@@ -327,6 +327,10 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
   assertNotVitePluginInstance(options);
 
   const injection = options.injection ?? {};
+  const { includeFile } = injection;
+  if (includeFile !== undefined && typeof includeFile !== "function") {
+    throw new TypeError("[vue-pom-generator] injection.includeFile must be a function.");
+  }
   type GenerationConfig = NonNullable<Exclude<PomGeneratorPluginOptions["generation"], false>>;
   const isNuxt = detectNuxtProject(options, projectRoot);
   if (generationOnly && isNuxt) {
@@ -445,7 +449,8 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
     routerType: resolvedGenerationOptions.routerType,
     vuePluginOwnership,
   });
-  const sharedState = generationOnly
+  // A predicate may close over project-specific data that cannot be part of the registry key.
+  const sharedState = generationOnly || includeFile !== undefined
     ? createGeneratorState()
     : getSharedGeneratorState(sharedStateKey);
   let templateCompilerOptionsForResolvedPlugin: ReturnType<typeof createVuePluginWithTestIds>["templateCompilerOptions"];
@@ -534,6 +539,7 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
   const { elementMetadata, semanticNameMap, componentHierarchyMap, crossFileKeyRegistry, vueFilesPathMap } = sharedState;
 
   const { isFileInScope, metadataCollectorPlugin, internalVuePlugin, templateCompilerOptions, collectSource } = createVuePluginWithTestIds({
+    includeFile,
     vueOptions,
     existingIdBehavior: resolvedGenerationOptions.existingIdBehavior,
     nameCollisionBehavior: resolvedGenerationOptions.nameCollisionBehavior,
@@ -562,6 +568,7 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
   templateCompilerOptionsForResolvedPlugin = templateCompilerOptions;
 
   const internalPlugins = createInternalPlugins({
+    includeFile,
     componentHierarchyMap,
     elementMetadata,
     vueFilesPathMap,

@@ -136,6 +136,70 @@ describe("build–serve parity: dev plugin integration", () => {
     compileSpy.mockRestore();
   });
 
+  it("filters startup, hot updates and newly discovered components by absolute path", async () => {
+    const { projectRoot, cleanup } = createTmpProjectWithSfc(
+      '<template><button @click="save()">Save</button></template>',
+      "Included.vue",
+    );
+    const componentDir = path.join(projectRoot, "src", "components");
+    const included = fs.realpathSync(path.join(componentDir, "Included.vue"));
+    const excluded = path.join(componentDir, "Excluded.vue");
+    const extra = path.join(componentDir, "Extra.vue");
+    const invalid = '<template><button data-testid="manual" @click="edit()">Edit</button></template>';
+    fs.writeFileSync(excluded, invalid);
+
+    try {
+      const linkedSources = path.join(projectRoot, "linked-src");
+      fs.symlinkSync(path.join(projectRoot, "src"), linkedSources, "junction");
+      const { plugin, server } = await startDevPlugin(projectRoot, {
+        getSourceDirs: () => [path.join(linkedSources, "components")],
+        includeFile: file => file === included,
+      });
+      expect([...latestGenerationSnapshot().keys()]).toEqual(["Included"]);
+
+      fs.writeFileSync(extra, invalid);
+      getWatcherHandler(server, "add")(extra);
+      await hookFn(plugin.handleHotUpdate)?.({ file: excluded } as HmrContext);
+      fs.writeFileSync(included, '<template><button @click="publish()">Publish</button></template>');
+      await hookFn(plugin.handleHotUpdate)?.({ file: included } as HmrContext);
+      await vi.waitFor(() => {
+        const entries = latestGenerationSnapshot().get("Included")!.dataTestIdSet;
+        expect(Array.from(entries, entry => entry.pom?.generatedActionName)).toContain("clickPublish");
+      }, { timeout: 3000 });
+      expect([...latestGenerationSnapshot().keys()]).toEqual(["Included"]);
+      fs.unlinkSync(included);
+      getWatcherHandler(server, "unlink")(included);
+      await vi.waitFor(() => expect(latestGenerationSnapshot().size).toBe(0), { timeout: 3000 });
+      expect(server.config.logger.error).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.each(["add", "unlink", "hmr"])("reports a file filter error during %s", async (event) => {
+    const { projectRoot, cleanup } = createTmpProjectWithSfc("<template><button /></template>", "Existing.vue");
+    try {
+      const { plugin, server } = await startDevPlugin(projectRoot, {
+        includeFile(file) {
+          if (path.basename(file) === "New.vue") throw new Error("filter error");
+          return true;
+        },
+      });
+      const file = path.join(projectRoot, "src/components/New.vue");
+      if (event === "hmr") {
+        expect(() => hookFn(plugin.handleHotUpdate)?.({ file } as HmrContext))
+          .toThrow(`[vue-pom-generator] dev generation failed during HMR ${file}: filter error`);
+        return;
+      }
+      getWatcherHandler(server, event)(file);
+      await vi.waitFor(() => expect(server.config.logger.error).toHaveBeenCalledWith(
+        expect.stringContaining(`watcher ${event} ${file}: Error: filter error`),
+      ));
+    } finally {
+      cleanup();
+    }
+  });
+
   it("passes bindingMetadata and inline:true for <script setup> components", async () => {
     const { projectRoot, cleanup } = createTmpProjectWithSfc(
       `<script setup lang="ts">

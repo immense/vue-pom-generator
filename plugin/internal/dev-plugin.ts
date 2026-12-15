@@ -18,18 +18,19 @@ import type { IComponentDependencies, NativeWrappersMap, RouterIntrospectionResu
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
 import { invalidateWrapperContractForFile, resetWrapperContractCaches } from "../../wrapper-contract";
 import type { VuePomGeneratorLogger } from "../logger";
-import { VUE_POM_GENERATOR_READY_EVENT } from "../types";
+import { type IncludeFilePredicate, VUE_POM_GENERATOR_READY_EVENT } from "../types";
 import type { CachedComponentAnalysis } from "../analysis-cache";
 import {
   getComponentAnalysisCachePath,
   loadComponentAnalysisCache,
   saveComponentAnalysisCache,
 } from "../analysis-cache";
-import { isPathWithinDir, resolveComponentNameFromPath, toPosixSlashes } from "../path-utils";
+import { isPathWithinDir, resolveComponentNameFromPath, safeRealpath, toPosixSlashes } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 import { resolveExistingIdBehavior } from "../vue-plugin";
 
 interface DevProcessorOptions {
+  includeFile?: IncludeFilePredicate;
   elementMetadata: Map<string, Map<string, ElementMetadata>>;
   nativeWrappers: NativeWrappersMap;
   optionKeyAttribute: Record<string, string>;
@@ -55,6 +56,7 @@ interface DevProcessorOptions {
 
 export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOption {
   const {
+    includeFile = () => true,
     elementMetadata,
     nativeWrappers,
     optionKeyAttribute,
@@ -109,11 +111,12 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
     const candidates = getProjectRootCandidates().map(root => path.resolve(root, maybePath));
     return candidates.find(candidate => fs.existsSync(candidate)) ?? candidates[0]!;
   };
+  const resolveSourcePath = (filePath: string) => options.includeFile ? safeRealpath(path.resolve(filePath)) : path.resolve(filePath);
   const getSourceDirRoots = () => Array.from(new Set(
-    getProjectRootCandidates().flatMap(root => getSourceDirs().map(dir => path.resolve(root, dir))),
+    getProjectRootCandidates().flatMap(root => getSourceDirs().map(dir => resolveSourcePath(path.resolve(root, dir)))),
   ));
   const isContainedInScanDirs = (filePath: string) => {
-    const absolutePath = path.resolve(filePath);
+    const absolutePath = resolveSourcePath(filePath);
     return getSourceDirRoots().some(scanDirAbs => isPathWithinDir(absolutePath, scanDirAbs));
   };
 
@@ -132,13 +135,20 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       if (!isContainedInScanDirs(ctx.file))
         return;
 
-      scheduleVueFileRegen(ctx.file, "hmr");
+      try {
+        scheduleVueFileRegen(ctx.file, "hmr");
+      } catch (cause) {
+        throw new Error(
+          `[vue-pom-generator] dev generation failed during HMR ${ctx.file}: ${cause instanceof Error ? cause.message : String(cause)}`,
+          { cause },
+        );
+      }
     },
 
     async configureServer(server: ViteDevServer) {
       const renderCache = new TypeScriptRenderCache();
-      const getViewsDirAbs = () => resolveProjectPath(getViewsDir());
-      const getPageDirsAbs = () => getPageDirs().map(dir => resolveProjectPath(dir));
+      const getViewsDirAbs = () => resolveSourcePath(resolveProjectPath(getViewsDir()));
+      const getPageDirsAbs = () => getPageDirs().map(dir => resolveSourcePath(resolveProjectPath(dir)));
 
       // Router introspection (dev-server): mirror the buildStart behavior.
       let routeMetaByComponent: Record<string, RouteMeta> | undefined;
@@ -279,12 +289,12 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         return out;
       };
 
-      // Wrapper SFCs outside the scanned source dirs still decide which methods a
+      // Wrapper SFCs outside the scanned set still decide which methods a
       // component generates, so their state is part of the analysis cache key.
-      const computeWrapperFingerprint = (sourceRoots: string[]): string => {
+      const computeWrapperFingerprint = (scannedPaths: Set<string>): string => {
         const parts: string[] = [];
         const wrapperRoots = Array.from(new Set(
-          getWrapperSearchRoots().map(root => path.resolve(resolveProjectPath(root))),
+          getWrapperSearchRoots().map(root => resolveSourcePath(resolveProjectPath(root))),
         )).sort();
 
         for (const root of wrapperRoots) {
@@ -292,7 +302,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
             continue;
 
           for (const filePath of walkFilesRecursive(root)) {
-            if (sourceRoots.some(sourceRoot => isPathWithinDir(filePath, sourceRoot)))
+            if (scannedPaths.has(filePath))
               continue;
 
             const stat = fs.statSync(filePath, { throwIfNoEntry: false });
@@ -452,6 +462,9 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
             continue;
 
           for (const filePath of walkFilesRecursive(absDir)) {
+            if (!includeFile(filePath))
+              continue;
+
             const stat = fs.statSync(filePath, { throwIfNoEntry: false });
             if (stat?.isFile())
               files.push({ filePath, mtimeMs: stat.mtimeMs, size: stat.size });
@@ -460,7 +473,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
         const totalVueFiles = files.length;
         const cachePath = getComponentAnalysisCachePath(projectRootRef.current);
-        const cacheFingerprint = `${computeWrapperFingerprint(sourceRoots)}|options=${computeAnalysisOptionsFingerprint()}`;
+        const cacheFingerprint = `${computeWrapperFingerprint(new Set(files.map(file => file.filePath)))}|options=${computeAnalysisOptionsFingerprint()}`;
         const warnCache = (message: string) => loggerRef.current.warn(message);
         const cached = loadComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, warnCache);
         // Any added, removed or edited file invalidates the whole snapshot: a change to a
@@ -660,8 +673,11 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       scheduleVueFileRegenLocal = (filePath: string, source: "hmr" | "fs") => {
         // A wrapper contract is derived from the SFC source, so a changed file must not
         // serve a cached contract to the next compilation or generation pass.
-        invalidateWrapperContractForFile(filePath);
-        pendingChangedVueFiles.add(filePath);
+        const absolutePath = resolveSourcePath(filePath);
+        invalidateWrapperContractForFile(absolutePath);
+        if (!includeFile(absolutePath))
+          return;
+        pendingChangedVueFiles.add(absolutePath);
         logDebug(`queued(${source}): files=${pendingChangedVueFiles.size} deleted=${pendingDeletedComponents.size}`);
         scheduleAggregatedRegen();
       };
@@ -772,9 +788,14 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           // Nuxt routes are derived from page files, so a new page changes them.
           if (routerType === "nuxt")
             markRouteMetaStale();
-          pendingChangedVueFiles.add(p);
+          const absolutePath = resolveSourcePath(p);
+          if (!includeFile(absolutePath))
+            return;
+          pendingChangedVueFiles.add(absolutePath);
           scheduleAggregatedRegen();
-        })();
+        })().catch((error) => {
+          logGenerationFailure(`watcher add ${p}`, error instanceof Error ? error : String(error));
+        });
       });
 
       server.watcher.on("unlink", (p) => {
@@ -791,12 +812,16 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
           resetWrapperContractCaches();
           if (routerType === "nuxt")
             markRouteMetaStale();
-          const absolutePath = path.resolve(p);
+          const absolutePath = resolveSourcePath(p);
+          if (!filePathToComponentName.has(absolutePath) && !includeFile(absolutePath))
+            return;
           const componentName = getComponentNameForFile(absolutePath);
           filePathToComponentName.delete(absolutePath);
           pendingDeletedComponents.add(componentName);
           scheduleAggregatedRegen();
-        })();
+        })().catch((error) => {
+          logGenerationFailure(`watcher unlink ${p}`, error instanceof Error ? error : String(error));
+        });
       });
 
       setTimeout(() => {

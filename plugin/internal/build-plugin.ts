@@ -10,11 +10,13 @@ import type { ElementMetadata } from "../../metadata-collector";
 import { introspectRouterForPlugins } from "./route-introspection";
 import type { IComponentDependencies, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
+import type { IncludeFilePredicate } from "../types";
 import type { VuePomGeneratorLogger } from "../logger";
-import { resolveComponentNameFromPath } from "../path-utils";
+import { resolveComponentNameFromPath, safeRealpath } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 
 interface BuildProcessorOptions {
+  includeFile?: IncludeFilePredicate;
   componentHierarchyMap: Map<string, IComponentDependencies>;
   elementMetadata: Map<string, Map<string, ElementMetadata>>;
   vueFilesPathMap: Map<string, string>;
@@ -170,8 +172,10 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
         continue;
       sourceDirectories++;
 
-      for (const filePath of walkFilesRecursive(absDir)) {
+      for (const filePath of walkFilesRecursive(options.includeFile ? safeRealpath(absDir) : absDir)) {
         const absolutePath = path.resolve(filePath);
+        if (options.includeFile && !options.includeFile(absolutePath))
+          continue;
         const componentName = resolveComponentNameFromPath({
           filename: absolutePath,
           projectRoot: projectRootRef.current,
@@ -285,7 +289,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
       await supplementHierarchyFromFilesystem();
 
       const metrics = summarizeHierarchyMap(componentHierarchyMap);
-      if (!generationOnly && metrics.dataTestIdCount <= 0) {
+      if (!generationOnly && !options.includeFile && metrics.dataTestIdCount <= 0) {
         // Skip generation rather than overwriting an existing aggregated file with selector-less output.
         return;
       }

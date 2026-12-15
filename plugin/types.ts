@@ -106,6 +106,9 @@ export interface VuePomGeneratorRuntimeOptions {
   annotator?: VuePomGeneratorRuntimeAnnotatorOptions;
 }
 
+/** Receives the absolute path of a discovered Vue SFC with symlinks resolved. */
+export type IncludeFilePredicate = (absolutePath: string) => boolean;
+
 export interface VuePomGeneratorPluginOptions {
   /** Options forwarded to @vitejs/plugin-vue */
   vueOptions?: VuePluginOptions;
@@ -176,6 +179,9 @@ export interface VuePomGeneratorPluginOptions {
    * Configuration for injecting/deriving test ids from Vue templates.
    */
   injection?: {
+    /** Select which discovered Vue SFCs to instrument and analyze. */
+    includeFile?: IncludeFilePredicate;
+
     /**
      * HTML attribute name to inject/treat as the "test id".
      *

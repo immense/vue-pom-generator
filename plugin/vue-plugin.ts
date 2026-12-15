@@ -18,10 +18,11 @@ import type { CrossFileKeyRegistry } from "../transform";
 import type { IComponentDependencies, NativeWrappersMap } from "../utils";
 
 import type { VuePomGeneratorLogger } from "./logger";
-import { isFileInConfiguredSourceScope, resolveComponentNameFromPath, toPosixSlashes } from "./path-utils";
-import type { ExistingIdBehavior, ExistingIdBehaviorConfig, MissingSemanticNameBehavior, PomNameCollisionBehavior } from "./types";
+import { isFileInConfiguredSourceScope, resolveComponentNameFromPath, safeRealpath, toPosixSlashes } from "./path-utils";
+import type { ExistingIdBehavior, ExistingIdBehaviorConfig, IncludeFilePredicate, MissingSemanticNameBehavior, PomNameCollisionBehavior } from "./types";
 
 interface InternalFactoryOptions {
+  includeFile?: IncludeFilePredicate;
   vueOptions?: VuePluginOptions;
   existingIdBehavior: ExistingIdBehaviorConfig;
   nameCollisionBehavior: PomNameCollisionBehavior;
@@ -179,6 +180,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
     const cleanPath = filename.includes("?") ? filename.substring(0, filename.indexOf("?")) : filename;
     const projectRoot = getProjectRoot();
     const matched = isFileInConfiguredSourceScope({
+      resolveSymlinks: Boolean(options.includeFile),
       filename,
       projectRoot,
       viewsDirAbs: getViewsDirAbs(),
@@ -191,6 +193,13 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
       loggerRef.current.debug(`[isFileInScope] REJECTED: ${absFilename} (Clean: ${cleanPath})`);
     }
 
+    if (matched && options.includeFile) {
+      const absolutePath = safeRealpath(path.resolve(projectRoot, cleanPath));
+      if (!options.includeFile(absolutePath)) {
+        loggerRef.current.debug(`[isFileInScope] REJECTED by injection.includeFile: ${absolutePath}`);
+        return false;
+      }
+    }
     return matched;
   };
 
