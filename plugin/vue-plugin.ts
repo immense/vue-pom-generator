@@ -23,6 +23,7 @@ import type { ExistingIdBehavior, ExistingIdBehaviorConfig, IncludeFilePredicate
 
 interface InternalFactoryOptions {
   includeFile?: IncludeFilePredicate;
+  shouldValidateWrapperContractStat?: () => boolean;
   vueOptions?: VuePluginOptions;
   existingIdBehavior: ExistingIdBehaviorConfig;
   nameCollisionBehavior: PomNameCollisionBehavior;
@@ -132,13 +133,13 @@ function extractMetadataAfterTransform(
 
 export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
   isFileInScope: (filename: string) => boolean;
-  metadataCollectorPlugin: PluginOption;
   internalVuePlugin: PluginOption;
   nuxtVueBridgePlugin: PluginOption;
   templateCompilerOptions: Record<string, unknown>;
   collectSource: (code: string, filename: string) => Promise<void>;
 } {
   const {
+    shouldValidateWrapperContractStat = () => true,
     vueOptions,
     existingIdBehavior,
     nameCollisionBehavior,
@@ -161,23 +162,41 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
     annotatorMetadata,
   } = options;
   const lastAccessibilityWarningSignatureByComponent = new Map<string, string>();
+  const componentNameByPath = new Map<string, string>();
+  const sourceScopeByFilename = new Map<string, boolean>();
+
+  const stripQuery = (filename: string): string => {
+    return filename.includes("?") ? filename.substring(0, filename.indexOf("?")) : filename;
+  };
 
   const getComponentNameFromPath = (filename: string): string => {
-    return resolveComponentNameFromPath({
-      filename,
+    const cleanPath = stripQuery(filename);
+    const cached = componentNameByPath.get(cleanPath);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const componentName = resolveComponentNameFromPath({
+      filename: cleanPath,
       projectRoot: getProjectRoot(),
       viewsDirAbs: getViewsDirAbs(),
       sourceDirs: getSourceDirs(),
       extraRoots: [process.cwd()],
     });
+    componentNameByPath.set(cleanPath, componentName);
+    return componentName;
   };
 
   const isFileInScope = (filename: string | undefined): boolean => {
     if (!filename)
       return false;
 
+    const cached = sourceScopeByFilename.get(filename);
+    if (cached !== undefined) {
+      return cached;
+    }
+
     // Strip any Vite/Nuxt query parameters (e.g. ?vue&type=template)
-    const cleanPath = filename.includes("?") ? filename.substring(0, filename.indexOf("?")) : filename;
+    const cleanPath = stripQuery(filename);
     const projectRoot = getProjectRoot();
     const matched = isFileInConfiguredSourceScope({
       resolveSymlinks: Boolean(options.includeFile),
@@ -193,14 +212,16 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
       loggerRef.current.debug(`[isFileInScope] REJECTED: ${absFilename} (Clean: ${cleanPath})`);
     }
 
+    let inScope = matched;
     if (matched && options.includeFile) {
       const absolutePath = safeRealpath(path.resolve(projectRoot, cleanPath));
       if (!options.includeFile(absolutePath)) {
         loggerRef.current.debug(`[isFileInScope] REJECTED by injection.includeFile: ${absolutePath}`);
-        return false;
+        inScope = false;
       }
     }
-    return matched;
+    sourceScopeByFilename.set(filename, inScope);
+    return inScope;
   };
 
   // plugin-vue can resolve a different Vue peer installation. Normalize its public
@@ -215,7 +236,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
 
   const getNodeTransforms = (filename: string, componentNameOverride?: string) => {
     // Strip any Vite/Nuxt query parameters (e.g. ?vue&type=template)
-    const cleanPath = filename.includes("?") ? filename.substring(0, filename.indexOf("?")) : filename;
+    const cleanPath = stripQuery(filename);
     const viewsDirAbs = getViewsDirAbs();
 
     const componentName = componentNameOverride || getComponentNameFromPath(cleanPath);
@@ -246,6 +267,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
                   warn: (message) => loggerRef.current.warn(message),
                   vueFilesPathMap,
                   wrapperSearchRoots: getWrapperSearchRoots(),
+                  validateWrapperContractStat: shouldValidateWrapperContractStat(),
                   annotatorMetadata,
                   crossFileKeyRegistry,
                   optionKeyAttribute,
@@ -312,6 +334,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
                 warn: (message) => loggerRef.current.warn(message),
                 vueFilesPathMap,
                 wrapperSearchRoots: getWrapperSearchRoots(),
+                validateWrapperContractStat: shouldValidateWrapperContractStat(),
                 annotatorMetadata,
                 crossFileKeyRegistry,
                 optionKeyAttribute,
@@ -325,17 +348,35 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
     ];
   };
 
+  const runtimeTransformByFilename = new Map<string, NodeTransform | null>();
+
+  const getRuntimeTransform = (filename: string): NodeTransform | null => {
+    if (runtimeTransformByFilename.has(filename)) {
+      return runtimeTransformByFilename.get(filename) ?? null;
+    }
+    if (!isFileInScope(filename)) {
+      runtimeTransformByFilename.set(filename, null);
+      return null;
+    }
+    const transforms = getNodeTransforms(filename);
+    const ourTransform = transforms[transforms.length - 1] as NodeTransform;
+    runtimeTransformByFilename.set(filename, ourTransform);
+    return ourTransform;
+  };
+
   const runtimeNodeTransform: NodeTransform = (node: RootNode | TemplateChildNode, context: TransformContext) => {
     // This transform is intended for the main @vitejs/plugin-vue instance.
     // It delegates to the same per-file transform logic used by the metadata collector,
     // using the filename provided by the compiler context.
     const filename = context.filename;
-    if (!filename || !filename.endsWith(".vue") || !isFileInScope(filename)) {
+    if (!filename || !filename.endsWith(".vue")) {
       return;
     }
 
-    const transforms = getNodeTransforms(filename);
-    const ourTransform = transforms[transforms.length - 1] as NodeTransform;
+    const ourTransform = getRuntimeTransform(filename);
+    if (!ourTransform) {
+      return;
+    }
     return ourTransform(node, context);
   };
 
@@ -357,7 +398,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
     // Windows backslashes there would form invalid escape sequences (\u, \x).
     // Component-name matching is separator-insensitive, so a POSIX directory
     // whose NAME contains a backslash still matches its configured root.
-    const cleanPath = toPosixSlashes(rawPath);
+    const cleanPath = toPosixSlashes(stripQuery(rawPath));
     const componentName = getComponentNameFromPath(cleanPath);
     loggerRef.current.debug(`Collecting metadata for ${cleanPath} (component: ${componentName})`);
 
@@ -415,20 +456,6 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
         methodsContent: "",
       });
     }
-  };
-
-  const metadataCollectorPlugin: PluginOption = {
-    name: "vue-pom-generator-metadata-collector",
-    // Builds need a pass that does not depend on the app's Vue plugin. In dev the
-    // runtime transform is installed on the resolved vue plugin, so collecting again
-    // would compile every module twice.
-    apply: "build",
-    enforce: "pre",
-    async transform(code, id) {
-      if (!id.endsWith(".vue") || !isFileInScope(id)) return null;
-      await collectSource(code, id);
-      return null;
-    },
   };
 
   const template = {
@@ -494,5 +521,5 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
     },
   };
 
-  return { isFileInScope, metadataCollectorPlugin, internalVuePlugin, nuxtVueBridgePlugin, templateCompilerOptions, collectSource };
+  return { isFileInScope, internalVuePlugin, nuxtVueBridgePlugin, templateCompilerOptions, collectSource };
 }

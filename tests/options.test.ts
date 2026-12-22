@@ -141,8 +141,8 @@ describe("createVuePomGeneratorPlugins options", () => {
   it("keeps runtime plugins when generation is disabled", () => {
     const plugins = createVuePomGeneratorPlugins({ generation: false });
 
-    // Config, metadata collector, Vue, virtual modules, and annotator runtime plugins.
-    expect(plugins.length).toBe(6);
+    // Config, Vue, virtual modules, and annotator runtime plugins.
+    expect(plugins.length).toBe(5);
 
     const names = plugins
       .map(p => (typeof p === "object" && p && "name" in p ? (p as { name?: string }).name : undefined))
@@ -161,7 +161,7 @@ describe("createVuePomGeneratorPlugins options", () => {
       generation: false,
     });
 
-    expect(plugins).toHaveLength(5);
+    expect(plugins).toHaveLength(4);
 
     const names = plugins
       .map(p => (typeof p === "object" && p && "name" in p ? (p as { name?: string }).name : undefined))
@@ -176,7 +176,7 @@ describe("createVuePomGeneratorPlugins options", () => {
     expect(compilerOptions?.prefixIdentifiers).toBe(true);
   });
 
-  it("fills metadata from the patched vite:vue plugin in serve without the collector", async () => {
+  it("fills metadata from the patched vite:vue plugin without a separate collector", async () => {
     await withTempProject({
       "src/views/HomeView.vue": [
         "<template>",
@@ -194,10 +194,9 @@ describe("createVuePomGeneratorPlugins options", () => {
       const collector = plugins.find((plugin) => {
         return typeof plugin === "object" && !!plugin && "name" in plugin
           && plugin.name === "vue-pom-generator-metadata-collector";
-      }) as { apply?: string } | undefined;
+      });
 
-      // The collector is build-only, so serve relies on the patched runtime transform.
-      expect(collector?.apply).toBe("build");
+      expect(collector).toBeUndefined();
 
       const viteVuePlugin: StubVuePlugin = {
         name: "vite:vue",
@@ -230,6 +229,59 @@ describe("createVuePomGeneratorPlugins options", () => {
 
       expect(compiled.errors).toHaveLength(0);
       expect(compiled.code).toMatch(/data-testid":\s*"[^"]+"/);
+    });
+  });
+
+  it("resolves component paths once per file across repeated template compilations", async () => {
+    await withTempProject({
+      "src/views/HomeView.vue": [
+        "<template>",
+        "  <section>",
+        "    <button @click=\"save\">Save</button>",
+        "    <button @click=\"cancel\">Cancel</button>",
+        "  </section>",
+        "</template>",
+      ].join("\n"),
+    }, async (projectRoot) => {
+      const plugins = createVuePomGeneratorPlugins({
+        vuePluginOwnership: "external",
+        generation: false,
+      });
+      const viteVuePlugin: StubVuePlugin = {
+        name: "vite:vue",
+        api: {
+          options: {
+            template: { compilerOptions: { expressionPlugins: ["typescript"] } },
+          },
+        },
+      };
+      await runConfigResolved(plugins, projectRoot, [viteVuePlugin]);
+
+      const transforms = viteVuePlugin.api.options.template.compilerOptions.nodeTransforms as NodeTransform[];
+      const { parse, compileTemplate } = await import("@vue/compiler-sfc");
+      const filename = toPosixSlashes(path.join(projectRoot, "src", "views", "HomeView.vue"));
+      const source = fs.readFileSync(path.join(projectRoot, "src", "views", "HomeView.vue"), "utf8");
+      const { descriptor } = parse(source, { filename });
+      const compile = () => compileTemplate({
+        id: filename,
+        filename,
+        source: descriptor.template?.content ?? "",
+        compilerOptions: {
+          prefixIdentifiers: true,
+          nodeTransforms: transforms,
+        },
+      });
+
+      expect(compile().errors).toHaveLength(0);
+
+      const realpathSpy = vi.spyOn(fs, "realpathSync");
+      try {
+        expect(compile().errors).toHaveLength(0);
+        expect(realpathSpy).not.toHaveBeenCalled();
+      }
+      finally {
+        realpathSpy.mockRestore();
+      }
     });
   });
 

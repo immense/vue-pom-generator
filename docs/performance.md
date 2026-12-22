@@ -70,3 +70,14 @@ waits for them; the `startup total` line then appears after the server starts.
 Startup cost is tracked in
 [#95](https://github.com/immense/vue-pom-generator/issues/95). The sub-issues
 describe each change and its expected effect.
+
+## Builds
+
+A build compiles each SFC once through the app's Vue plugin. The runtime node
+transform both injects test ids and collects metadata; files outside the build
+graph are compiled from disk during `buildEnd`.
+
+Component names, configured roots, source-scope checks, and normalized file
+paths are cached for the lifetime of the plugin. A build resets the
+process-wide wrapper-contract cache when the Vite config resolves, then reuses
+contracts without re-stat-ing each wrapper file for every compiled component.

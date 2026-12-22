@@ -16,12 +16,13 @@ export function toPosixSlashes(value: string): string {
 
 export function safeRealpath(value: string): string {
   try {
-    if (fs.existsSync(value)) {
-      return fs.realpathSync(value);
-    }
+    return fs.realpathSync(value);
   }
-  catch {
-    return value;
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      return value;
+    }
   }
 
   const parent = path.dirname(value);
@@ -86,6 +87,31 @@ export interface FileInConfiguredSourceScopeOptions {
   resolveSymlinks?: boolean;
 }
 
+const potentialComponentNameRootsByOptions = new Map<string, string[]>();
+
+function getPotentialComponentNameRoots(options: Omit<ResolveComponentNameOptions, "filename">): string[] {
+  const { projectRoot, viewsDirAbs, sourceDirs, extraRoots = [] } = options;
+  const cacheKey = JSON.stringify([projectRoot, viewsDirAbs, sourceDirs, extraRoots]);
+  const cached = potentialComponentNameRootsByOptions.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  // Build candidate roots from both projectRoot and any extraRoots (e.g. process.cwd() for
+  // Nuxt 4 where Vite sets config.root to the app/ subdirectory).
+  const rootBases = [projectRoot, ...extraRoots.filter(r => r !== projectRoot)];
+  const roots: string[] = [
+    viewsDirAbs,
+    ...sourceDirs.flatMap(dir => path.isAbsolute(dir) ? [dir] : rootBases.map(base => path.resolve(base, dir))),
+  ];
+
+  const potentialRoots = Array.from(new Set(roots.map(r => toPosixSlashes(path.normalize(safeRealpath(r))))))
+    .sort((a, b) => b.length - a.length); // longest match first
+
+  potentialComponentNameRootsByOptions.set(cacheKey, potentialRoots);
+  return potentialRoots;
+}
+
 /**
  * Derive a unique PascalCase class name for a Vue component from its file path.
  *
@@ -115,16 +141,12 @@ export function resolveComponentNameFromPath(options: ResolveComponentNameOption
   // match and drop every component under such a directory to its basename.
   const normalizedAbsFilename = toPosixSlashes(path.normalize(safeRealpath(absFilename)));
 
-  // Build candidate roots from both projectRoot and any extraRoots (e.g. process.cwd() for
-  // Nuxt 4 where Vite sets config.root to the app/ subdirectory).
-  const rootBases = [projectRoot, ...extraRoots.filter(r => r !== projectRoot)];
-  const roots: string[] = [
+  const potentialRoots = getPotentialComponentNameRoots({
+    projectRoot,
     viewsDirAbs,
-    ...sourceDirs.flatMap(dir => path.isAbsolute(dir) ? [dir] : rootBases.map(base => path.resolve(base, dir))),
-  ];
-
-  const potentialRoots = Array.from(new Set(roots.map(r => toPosixSlashes(path.normalize(safeRealpath(r))))))
-    .sort((a, b) => b.length - a.length); // longest match first
+    sourceDirs,
+    extraRoots,
+  });
 
   for (const root of potentialRoots) {
     if (normalizedAbsFilename.startsWith(`${root}/`) || normalizedAbsFilename === root) {

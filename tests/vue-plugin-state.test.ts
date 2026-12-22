@@ -3,7 +3,6 @@ import path from 'node:path'
 import process from 'node:process'
 
 import { describe, expect, it } from 'vitest'
-import type { Plugin } from 'vite'
 
 import { createVuePluginWithTestIds } from '../plugin/vue-plugin'
 import type { IComponentDependencies, NativeWrappersMap } from '../utils'
@@ -11,7 +10,7 @@ import type { IComponentDependencies, NativeWrappersMap } from '../utils'
 function createMetadataCollector(nativeWrappers: NativeWrappersMap = {}, options: { accessibilityAudit?: boolean } = {}) {
   const componentHierarchyMap = new Map<string, IComponentDependencies>()
   const warnings: string[] = []
-  const { metadataCollectorPlugin } = createVuePluginWithTestIds({
+  const { collectSource } = createVuePluginWithTestIds({
     existingIdBehavior: 'preserve',
     nameCollisionBehavior: 'error',
     nativeWrappers,
@@ -39,15 +38,12 @@ function createMetadataCollector(nativeWrappers: NativeWrappersMap = {}, options
     getProjectRoot: () => process.cwd(),
   })
 
-  const plugin = metadataCollectorPlugin as Plugin
-  if (typeof plugin.transform !== 'function') {
-    throw new TypeError('Could not find metadata collector transform')
-  }
-
   return {
     componentHierarchyMap,
     warnings,
-    transform: plugin.transform as (this: object, code: string, id: string) => Promise<unknown>,
+    transform: function transform(this: object, code: string, id: string) {
+      return collectSource(code, id);
+    },
   }
 }
 

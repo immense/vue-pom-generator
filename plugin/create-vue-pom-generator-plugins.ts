@@ -16,6 +16,7 @@ import { createVuePluginWithTestIds } from "./vue-plugin";
 
 import type { ElementMetadata } from "../metadata-collector";
 import type { IComponentDependencies } from "../utils";
+import { resetWrapperContractCaches } from "../wrapper-contract";
 
 const nuxtConfigMarker = Symbol.for("@immense/vue-pom-generator.nuxt");
 const nuxtConfigFileNames = [
@@ -458,6 +459,7 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
   // The application plugin resolves its root in configResolved; one-shot calls
   // provide it up front so project detection and source analysis agree.
   const projectRootRef = { current: projectRoot };
+  const commandRef = { current: "serve" as ResolvedConfig["command"] };
   const loggerRef: { current: VuePomGeneratorLogger } = {
     current: createLogger({ verbosity }),
   };
@@ -467,6 +469,12 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
     enforce: "pre",
     async configResolved(config: ResolvedConfig) {
       projectRootRef.current = config.root;
+      commandRef.current = config.command;
+      // A build is a point-in-time snapshot: drop contracts so edits since any prior
+      // process-wide resolution are re-read, then trust them without per-use stats.
+      if (config.command === "build") {
+        resetWrapperContractCaches();
+      }
       loggerRef.current = createLogger({ verbosity, viteLogger: config.logger });
 
       if ((vueGenerationOptions?.router?.type as string | undefined) === "nuxt") {
@@ -538,8 +546,11 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
 
   const { elementMetadata, semanticNameMap, componentHierarchyMap, crossFileKeyRegistry, vueFilesPathMap } = sharedState;
 
-  const { isFileInScope, metadataCollectorPlugin, internalVuePlugin, templateCompilerOptions, collectSource } = createVuePluginWithTestIds({
+  const { isFileInScope, internalVuePlugin, templateCompilerOptions, collectSource } = createVuePluginWithTestIds({
     includeFile,
+    // The build plugin resets wrapper contracts at buildStart, so build transforms can
+    // reuse them without stat-ing every wrapper file for every compiled component.
+    shouldValidateWrapperContractStat: () => commandRef.current !== "build",
     vueOptions,
     existingIdBehavior: resolvedGenerationOptions.existingIdBehavior,
     nameCollisionBehavior: resolvedGenerationOptions.nameCollisionBehavior,
@@ -601,7 +612,6 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
 
   const resultPlugins = [
     configPlugin,
-    metadataCollectorPlugin,
     ...(usesExternalVuePlugin ? [] : [internalVuePlugin]),
     ...(generationEnabled ? internalPlugins.generationPlugins : []),
     ...internalPlugins.runtimePlugins,

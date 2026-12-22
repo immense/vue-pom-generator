@@ -103,6 +103,26 @@ describe("generateVuePoms", () => {
     expect(read("tests/playwright/__generated__/SaveButton.g.ts")).toBe(pom);
   });
 
+  it("keeps compiler metadata and matches one-shot output in an app-owned Vue plugin build", async () => {
+    await generate();
+    const manifestPath = "tests/playwright/__generated__/pom-manifest.g.ts";
+    const pomPath = "tests/playwright/__generated__/SaveButton.g.ts";
+    const manifest = read(manifestPath);
+    const pom = read(pomPath);
+    await build({
+      configFile: false,
+      root,
+      logLevel: "silent",
+      plugins: [vue(), ...vuePomGenerator({ ...options, vuePluginOwnership: "external" })],
+      build: {
+        write: false,
+        rollupOptions: { input: path.join(root, "src/components/SaveButton.vue"), external: ["vue"] },
+      },
+    });
+    expect(read(manifestPath)).toBe(manifest);
+    expect(read(pomPath)).toBe(pom);
+  });
+
   it("supplements v-bind() components whose paths contain backslash separators", async () => {
     // Reproduces the Windows failure (#80) on any platform: path.resolve() yields
     // backslash paths on Windows, and compiler-sfc embeds the SFC id verbatim into

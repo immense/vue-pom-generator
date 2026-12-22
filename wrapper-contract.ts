@@ -82,6 +82,12 @@ export interface ResolveWrapperContractForTagOptions {
   vueFilesPathMap?: Map<string, string>;
   wrapperSearchRoots?: string[];
   testIdAttribute: string;
+  /**
+   * Re-stat a cached wrapper contract on every lookup to notice edits that bypass
+   * the plugin's invalidation hooks. Builds reset the cache at buildStart and may
+   * skip the per-use stat.
+   */
+  validateCachedStat?: boolean;
 }
 
 interface ScriptForwardingMetadata {
@@ -326,16 +332,10 @@ export function resolveSfcPathForTag(
     return resolvedSfcPathByLookup.get(lookupKey) ?? null;
   }
 
-  const candidateNames = [`${tag}.vue`, `${toKebabCaseTag(tag)}.vue`];
-  const directCandidates = [
-    registeredPath ? path.resolve(process.cwd(), registeredPath) : null,
-    ...normalizedSearchRoots.flatMap(root => candidateNames.map(fileName => path.join(root, fileName))),
-  ].filter((value): value is string => !!value);
-
-  const directMatch = directCandidates.find(candidatePath => fs.existsSync(candidatePath));
-  if (directMatch) {
-    resolvedSfcPathByLookup.set(lookupKey, directMatch);
-    return directMatch;
+  const registeredCandidate = registeredPath ? path.resolve(process.cwd(), registeredPath) : null;
+  if (registeredCandidate && fs.existsSync(registeredCandidate)) {
+    resolvedSfcPathByLookup.set(lookupKey, registeredCandidate);
+    return registeredCandidate;
   }
 
   if (normalizedSearchRoots.length === 0) {
@@ -343,6 +343,7 @@ export function resolveSfcPathForTag(
     return null;
   }
 
+  const candidateNames = [`${tag}.vue`, `${toKebabCaseTag(tag)}.vue`];
   const index = buildVueSfcPathIndex(normalizedSearchRoots);
   const scorePath = (candidatePath: string): [number, number, string] => {
     const rootIndex = normalizedSearchRoots.findIndex((root) => {
@@ -1065,6 +1066,16 @@ export function resolveWrapperContractForTag(options: ResolveWrapperContractForT
     nestedFilePaths?.add(normalizedPath);
     if (resolving.has(normalizedPath)) {
       return null;
+    }
+
+    const cachedWithoutStat = options.validateCachedStat === false
+      ? wrapperContractsByFilePath.get(wrapperContractCacheKey(normalizedPath, options.testIdAttribute))
+      : undefined;
+    if (cachedWithoutStat !== undefined) {
+      for (const nestedPath of cachedWithoutStat.nestedFilePaths) {
+        nestedFilePaths?.add(nestedPath);
+      }
+      return cachedWithoutStat.contract;
     }
 
     const stat = fs.statSync(normalizedPath);
