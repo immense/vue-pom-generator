@@ -1020,7 +1020,7 @@ export async function generateFiles(
   }
 
   const gitattributesFiles = buildGeneratedGitAttributesFiles(generatedFiles.map(file => file.filePath));
-  writeGeneratedOutputs(outDir, generatedFiles, gitattributesFiles, path.resolve(root));
+  await writeGeneratedOutputs(outDir, generatedFiles, gitattributesFiles, path.resolve(root));
   renderCache?.retain(new Set(generatedFiles.map(file => file.filePath)));
 }
 

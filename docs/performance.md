@@ -82,3 +82,7 @@ paths are cached for the lifetime of the plugin. A build resets caches when the
 Vite config resolves and again at each `buildStart` (so watch rebuilds re-read
 changed files), then reuses contracts without re-stat-ing each wrapper file for
 every compiled component.
+
+Filesystem walks during `buildEnd` run concurrently, skip canonical path
+resolution for files already seen by the build transform, and generated outputs
+are verified and written with bounded async I/O and directory listings.

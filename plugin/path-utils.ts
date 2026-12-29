@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import process from "node:process";
 
 import { toPascalCase } from "../utils";
 
@@ -238,4 +239,9 @@ export function toPosixRelativeImport(fromDirAbs: string, toPathAbs: string): st
     rel = `./${rel}`;
   }
   return rel;
+}
+
+export function normalizePathKey(value: string): string {
+  const resolved = path.resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
