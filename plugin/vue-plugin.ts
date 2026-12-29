@@ -230,12 +230,14 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
   // Vue compiler runs nodeTransforms for every node in a template.
   // We need a per-file transform instance so state accumulates across nodes.
   const perFileTransform = new Map<string, ReturnType<typeof createTestIdTransform>>();
+  const runtimeTransformByFilename = new Map<string, NodeTransform | null>();
 
   const resetCaches = (): void => {
     lastAccessibilityWarningSignatureByComponent.clear();
     componentNameByPath.clear();
     sourceScopeByFilename.clear();
     perFileTransform.clear();
+    runtimeTransformByFilename.clear();
   };
 
   const getNodeTransforms = (filename: string, componentNameOverride?: string) => {
@@ -351,8 +353,6 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
       },
     ];
   };
-
-  const runtimeTransformByFilename = new Map<string, NodeTransform | null>();
 
   const getRuntimeTransform = (filename: string): NodeTransform | null => {
     if (runtimeTransformByFilename.has(filename)) {
