@@ -388,12 +388,12 @@ export interface VuePomGeneratorPluginOptions {
       /**
        * The router introspection strategy for standard Vue apps.
        *
-       * - `"vue-router"` (default): loads the router entry via Vite SSR and enumerates routes.
+       * - `"vue-router"` (default): loads the router entry in-process with lazy module edges and enumerates routes.
        */
       type?: "vue-router";
 
       /**
-       * Optional module-source -> shim definition map used only while SSR-loading the router entry.
+       * Optional module-source -> shim definition map used only while loading the router entry for introspection.
        *
        * Each module can be shimmed as either:
        * - `string[]`: exported function names that should be replaced with generic no-op functions.

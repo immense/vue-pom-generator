@@ -409,6 +409,71 @@ describe("parseRouterFileFromCwd", () => {
     }
   }, 120_000);
 
+  it("does not evaluate router imports that are only reached from navigation guards", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-lazy-imports-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      writeTypeScriptFile(path.join(tempRoot, "boom.ts"), [
+        "export function fail() {}",
+        "throw new Error('unused router import was evaluated');",
+        "",
+      ]);
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import UsersView from './UsersView.vue';",
+        "import { fail } from './boom';",
+        "",
+        "export default function makeRouter() {",
+        "  const router = createRouter({",
+        "    history: createMemoryHistory(),",
+        "    routes: [{ path: '/users', name: 'users', component: UsersView }],",
+        "  });",
+        "  router.beforeEach(() => fail());",
+        "  return router;",
+        "}",
+        "",
+      ]);
+
+      const result = await parseRouterFileFromCwd(routerEntry);
+      expect(result.routeNameMap.get("Users")).toBe("UsersView");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("fails with migration guidance when a router uses import.meta.glob", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-glob-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "",
+        "const views = import.meta.glob('./*.vue');",
+        "",
+        "export default function makeRouter() {",
+        "  return createRouter({",
+        "    history: createMemoryHistory(),",
+        "    routes: Object.entries(views).map(([path, component]) => ({ path, component })),",
+        "  });",
+        "}",
+        "",
+      ]);
+
+      await expect(parseRouterFileFromCwd(routerEntry))
+        .rejects.toThrow("import.meta.glob is not supported during router introspection");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("uses custom Nuxt page directories when deriving route metadata", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-nuxt-pages-"));
 

@@ -737,13 +737,15 @@ Important caveats:
 
 ### Why `moduleShims` exists
 
-Vue-router introspection SSR-loads your router entry through Vite. Real routers often import browser-only or application-only modules that do not belong in an introspection pass.
+Vue-router introspection loads your router entry in-process, with lazy module edges so imports only used by uncalled guards are not evaluated. Real routers often still import browser-only or application-only modules that should be replaced during route discovery.
 
 `moduleShims` exists so you can replace those imports just for route discovery.
 
 - `string[]` means “create no-op exported functions with these names”
 - `Record<string, fn>` means “use these exact shim implementations”
 - wildcard `*` exports are not supported
+- only direct, default, and namespace imports are evaluated lazily; `export * from` re-exports are evaluated eagerly and should be shimmed if they reach browser-only modules
+- `import.meta.glob(...)` is not expanded during router introspection; use explicit imports for route components, or shim the module
 
 Without `moduleShims`, router introspection can fail even though your app itself runs fine.
 
@@ -1736,7 +1738,7 @@ If omitted, router introspection is off.
 #### `generation.router.entry`
 
 - **What it does:** Points at the router entry file for standard Vue-router introspection.
-- **Why it exists:** the generator SSR-loads your router to discover names, paths, and target components.
+- **Why it exists:** the generator loads your router in-process to discover names, paths, and target components.
 - **Benefit:** enables typed `:to` navigation targets plus view-level route helpers.
 - **Without it:** no Vue-router introspection happens.
 - **Important detail:** the router module must export a **default router factory function**.
