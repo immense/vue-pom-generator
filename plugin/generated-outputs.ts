@@ -3,7 +3,7 @@ import fs from "node:fs";
 import type { Dirent } from "node:fs";
 import path from "node:path";
 
-import { readDirectoryIfExists } from "./fs-utils";
+import { ignoreErrorCodes, readDirectoryIfExists } from "./fs-utils";
 import { normalizePathKey } from "./path-utils";
 
 export interface GeneratedFileOutput {
@@ -34,7 +34,7 @@ async function lstatIfExists(filePath: string) {
     return await fs.promises.lstat(filePath);
   }
   catch (error) {
-    if (error && typeof error === "object" && Reflect.get(error, "code") === "ENOENT")
+    if (ignoreErrorCodes(error && typeof error === "object" ? error : undefined, "ENOENT"))
       return undefined;
     throw error;
   }
@@ -46,7 +46,7 @@ async function readManifest(filePath: string): Promise<OutputManifest> {
     raw = await fs.promises.readFile(filePath, "utf8");
   }
   catch (error) {
-    if (error && typeof error === "object" && Reflect.get(error, "code") === "ENOENT")
+    if (ignoreErrorCodes(error && typeof error === "object" ? error : undefined, "ENOENT"))
       return { version: 1, files: {} };
     throw error;
   }

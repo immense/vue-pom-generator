@@ -6,12 +6,19 @@ export function isSkippedVueWalkDirectory(name: string): boolean {
   return name === "node_modules" || name === ".git" || name === "dist";
 }
 
+export function ignoreErrorCodes(error: object | null | undefined, ...codes: string[]): boolean {
+  if (!error || typeof error !== "object")
+    return false;
+  const code = Reflect.get(error, "code");
+  return typeof code === "string" && codes.includes(code);
+}
+
 export async function readDirectoryIfExists(directory: string): Promise<Dirent[] | null> {
   try {
     return await fs.promises.readdir(directory, { withFileTypes: true });
   }
   catch (error) {
-    if (error && typeof error === "object" && (Reflect.get(error, "code") === "ENOENT" || Reflect.get(error, "code") === "ENOTDIR"))
+    if (ignoreErrorCodes(error && typeof error === "object" ? error : undefined, "ENOENT", "ENOTDIR"))
       return null;
     throw error;
   }
