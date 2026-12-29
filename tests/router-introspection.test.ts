@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { toPosixSlashes } from "../plugin/path-utils";
 import { introspectNuxtPages, parseRouterFileFromCwd } from "../router-introspection";
 import { renderTypeScriptLines } from "../typescript-codegen";
 
@@ -934,6 +935,41 @@ describe("parseRouterFileFromCwd", () => {
       ]);
 
       await expect(parseRouterFileFromCwd(routerEntry)).rejects.toThrow("generation.router.moduleShims");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("keeps an absolute in-root component path even when the file is missing from disk", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-missing-in-root-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      const missingViewPath = path.join(tempRoot, "src", "views", "MissingView.vue");
+      const missingViewPosixPath = toPosixSlashes(missingViewPath);
+      const routerEntry = path.join(tempRoot, "src", "router.ts");
+      writeTypeScriptFile(
+        routerEntry,
+        [
+          "import { createMemoryHistory, createRouter } from 'vue-router';",
+          "",
+          `const MissingView = { name: 'MissingView', __file: ${JSON.stringify(missingViewPosixPath)} };`,
+          "",
+          "export default function makeRouter() {",
+          "  return createRouter({",
+          "    history: createMemoryHistory(),",
+          "    routes: [{ path: '/missing', name: 'missing', component: MissingView }],",
+          "  });",
+          "}",
+          "",
+        ],
+      );
+
+      const result = await parseRouterFileFromCwd(routerEntry, { collectComponentFiles: true });
+      const meta = result.routeMetaEntries.find(entry => entry.pathTemplate === "/missing");
+
+      expect(meta?.componentName).toBe("MissingView");
+      expect(meta?.componentFiles).toEqual([path.normalize(missingViewPosixPath)]);
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }
