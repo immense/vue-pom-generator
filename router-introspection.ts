@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import type { RouteLocationNormalizedLoaded, Router, RouteRecordNormalized } from "vue-router";
-import { resolveComponentNameFromPath } from "./plugin/path-utils";
+import { isPathWithinDir, resolveComponentNameFromPath } from "./plugin/path-utils";
 import type { RouterModuleShimDefinition, RouterModuleShimExports, RouterModuleShimFunction } from "./plugin/types";
 import { loadRouterModuleFast } from "./router-fast-loader";
 import { isAsciiDigitCode, isAsciiLetterCode, toPascalCase } from "./utils";
@@ -426,8 +426,7 @@ function normalizeRouteComponentFilePath(
   if (path.isAbsolute(cleanPath)) {
     if (!options.rootDir)
       return path.normalize(cleanPath);
-    const relativeToRoot = path.relative(options.rootDir, cleanPath);
-    if ((!relativeToRoot.startsWith("..") && !path.isAbsolute(relativeToRoot)) || fs.existsSync(cleanPath))
+    if (isPathWithinDir(cleanPath, options.rootDir) || fs.existsSync(cleanPath))
       return path.normalize(cleanPath);
     return path.normalize(path.resolve(options.rootDir, `.${cleanPath}`));
   }
