@@ -137,6 +137,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
   nuxtVueBridgePlugin: PluginOption;
   templateCompilerOptions: Record<string, unknown>;
   collectSource: (code: string, filename: string) => Promise<void>;
+  resetCaches: () => void;
 } {
   const {
     shouldValidateWrapperContractStat = () => true,
@@ -229,6 +230,13 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
   // Vue compiler runs nodeTransforms for every node in a template.
   // We need a per-file transform instance so state accumulates across nodes.
   const perFileTransform = new Map<string, ReturnType<typeof createTestIdTransform>>();
+
+  const resetCaches = (): void => {
+    lastAccessibilityWarningSignatureByComponent.clear();
+    componentNameByPath.clear();
+    sourceScopeByFilename.clear();
+    perFileTransform.clear();
+  };
 
   const getNodeTransforms = (filename: string, componentNameOverride?: string) => {
     // Strip any Vite/Nuxt query parameters (e.g. ?vue&type=template)
@@ -517,5 +525,5 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
     },
   };
 
-  return { isFileInScope, internalVuePlugin, nuxtVueBridgePlugin, templateCompilerOptions, collectSource };
+  return { isFileInScope, internalVuePlugin, nuxtVueBridgePlugin, templateCompilerOptions, collectSource, resetCaches };
 }

@@ -464,6 +464,8 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
     current: createLogger({ verbosity }),
   };
 
+  const buildCacheResets: Array<() => void> = [resetWrapperContractCaches];
+
   const configPlugin: PluginOption = {
     name: "vue-pom-generator-config",
     enforce: "pre",
@@ -471,16 +473,18 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
       // Watch rebuilds reuse the same resolved config/process, so reset per build
       // instead of relying only on the one-time configResolved reset.
       if (commandRef.current === "build") {
-        resetWrapperContractCaches();
+        for (const reset of buildCacheResets)
+          reset();
       }
     },
     async configResolved(config: ResolvedConfig) {
       projectRootRef.current = config.root;
       commandRef.current = config.command;
-      // A build is a point-in-time snapshot: drop contracts so edits since any prior
-      // process-wide resolution are re-read, then trust them without per-use stats.
+      // A build is a point-in-time snapshot: drop caches so edits since any prior
+      // process-wide resolution are re-read, then trust contracts without per-use stats.
       if (config.command === "build") {
-        resetWrapperContractCaches();
+        for (const reset of buildCacheResets)
+          reset();
       }
       loggerRef.current = createLogger({ verbosity, viteLogger: config.logger });
 
@@ -553,7 +557,7 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
 
   const { elementMetadata, semanticNameMap, componentHierarchyMap, crossFileKeyRegistry, vueFilesPathMap } = sharedState;
 
-  const { isFileInScope, internalVuePlugin, templateCompilerOptions, collectSource } = createVuePluginWithTestIds({
+  const { isFileInScope, internalVuePlugin, templateCompilerOptions, collectSource, resetCaches: resetVuePluginCaches } = createVuePluginWithTestIds({
     includeFile,
     // The build plugin resets wrapper contracts at buildStart, so build transforms can
     // reuse them without stat-ing every wrapper file for every compiled component.
@@ -583,6 +587,7 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
       metadataAttributePrefix: resolvedAnnotatorRuntimeOptions.metadataAttributePrefix,
     } : null,
   });
+  buildCacheResets.push(resetVuePluginCaches);
   templateCompilerOptionsForResolvedPlugin = templateCompilerOptions;
 
   const internalPlugins = createInternalPlugins({

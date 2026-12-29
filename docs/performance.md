@@ -78,6 +78,7 @@ transform both injects test ids and collects metadata; files outside the build
 graph are compiled from disk during `buildEnd`.
 
 Component names, configured roots, source-scope checks, and normalized file
-paths are cached for the lifetime of the plugin. A build resets the
-process-wide wrapper-contract cache when the Vite config resolves, then reuses
-contracts without re-stat-ing each wrapper file for every compiled component.
+paths are cached for the lifetime of the plugin. A build resets caches when the
+Vite config resolves and again at each `buildStart` (so watch rebuilds re-read
+changed files), then reuses contracts without re-stat-ing each wrapper file for
+every compiled component.
