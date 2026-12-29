@@ -613,6 +613,7 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
     loggerRef,
     annotatorRuntime: resolvedAnnotatorRuntimeOptions,
     awaitInitialGeneration: options.dev?.awaitInitialGeneration ?? false,
+    resetVuePluginCaches,
   });
 
   if (isNuxt) {
