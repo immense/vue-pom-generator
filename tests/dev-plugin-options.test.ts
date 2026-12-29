@@ -152,6 +152,7 @@ describe("dev processor option plumbing", () => {
       addHandler(addedPath);
       await waitForCallCount(() => resetVuePluginCaches.mock.calls.length >= 2);
       expect(resetVuePluginCaches).toHaveBeenCalledTimes(2);
+      await waitForCallCount(() => mocks.generateFiles.mock.calls.length >= 2);
 
       const unlinkHandler = server.watcher.on.mock.calls.find(call => call[0] === "unlink")?.[1] as
         | ((filePath: string) => void)
@@ -162,6 +163,7 @@ describe("dev processor option plumbing", () => {
       unlinkHandler(pagePath);
       await waitForCallCount(() => resetVuePluginCaches.mock.calls.length >= 3);
       expect(resetVuePluginCaches).toHaveBeenCalledTimes(3);
+      await waitForCallCount(() => mocks.generateFiles.mock.calls.length >= 3);
     }
     finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
