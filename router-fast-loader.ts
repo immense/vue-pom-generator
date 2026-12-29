@@ -324,19 +324,6 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
   const shimMap = new Map<string, ModuleNamespace>();
   const moduleCache = new Map<string, CommonJsModule>();
 
-  for (const [moduleSource, shimExports] of Object.entries(options.moduleShims)) {
-    const shimNamespace = createShimNamespace(shimExports);
-    shimMap.set(normalizeModuleResolutionKey(moduleSource), shimNamespace);
-    if (moduleSource.startsWith("@/")) {
-      const absoluteNoExt = path.resolve(routerCwd, moduleSource.slice(2));
-      for (const candidate of getModuleCandidatePaths(absoluteNoExt))
-        shimMap.set(normalizeModuleResolutionKey(candidate), shimNamespace);
-    }
-  }
-
-  let vueRuntime: ModuleExportValue = {};
-  let vueRouter: ModuleNamespace = {};
-
   const resolveAliasOrRelativeBase = (specifier: string, dirname: string): string | null => {
     if (specifier === "@")
       return routerCwd;
@@ -348,6 +335,19 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
       return specifier;
     return null;
   };
+
+  for (const [moduleSource, shimExports] of Object.entries(options.moduleShims)) {
+    const shimNamespace = createShimNamespace(shimExports);
+    shimMap.set(normalizeModuleResolutionKey(moduleSource), shimNamespace);
+    const shimBase = resolveAliasOrRelativeBase(moduleSource, routerCwd);
+    if (shimBase !== null) {
+      for (const candidate of getModuleCandidatePaths(shimBase))
+        shimMap.set(normalizeModuleResolutionKey(candidate), shimNamespace);
+    }
+  }
+
+  let vueRuntime: ModuleExportValue = {};
+  let vueRouter: ModuleNamespace = {};
 
   const findShim = (specifier: string, dirname: string): ModuleNamespace | null => {
     const direct = shimMap.get(normalizeModuleResolutionKey(specifier));
@@ -366,8 +366,12 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
 
   const readSource = (basePath: string): SourceReadResult | null => {
     const extension = path.extname(basePath).toLowerCase();
-    if (extension && !supportedModuleExtensions.has(extension))
-      throw new Error(`[vue-pom-generator][router-introspection] Unsupported module during router introspection: ${basePath}`);
+    if (extension && !supportedModuleExtensions.has(extension)) {
+      throw new Error(
+        `[vue-pom-generator][router-introspection] Unsupported module during router introspection: ${basePath}. `
+        + "Add the module to generation.router.moduleShims or use a supported source extension.",
+      );
+    }
 
     for (const candidate of getModuleCandidatePaths(basePath)) {
       try {

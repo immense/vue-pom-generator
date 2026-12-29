@@ -576,6 +576,71 @@ describe("parseRouterFileFromCwd", () => {
     }
   }, 120_000);
 
+  it("matches relative directory module shims when the router imports the index path", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-relative-shim-index-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      writeTypeScriptFile(path.join(tempRoot, "store", "index.ts"), [
+        "throw new Error('real store module executed');",
+        "",
+      ]);
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import UsersView from './UsersView.vue';",
+        "import { useStore } from './store/index';",
+        "",
+        "export default function makeRouter() {",
+        "  useStore();",
+        "  return createRouter({",
+        "    history: createMemoryHistory(),",
+        "    routes: [{ path: '/users', name: 'users', component: UsersView }],",
+        "  });",
+        "}",
+        "",
+      ]);
+
+      const result = await parseRouterFileFromCwd(routerEntry, {
+        moduleShims: { "./store": ["useStore"] },
+      });
+      expect(result.routeNameMap.get("Users")).toBe("UsersView");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("points unsupported router module extensions to moduleShims", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-unsupported-module-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      writeFile(path.join(tempRoot, "logo.svg"), "<svg />");
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import UsersView from './UsersView.vue';",
+        "import './logo.svg';",
+        "",
+        "export default function makeRouter() {",
+        "  return createRouter({",
+        "    history: createMemoryHistory(),",
+        "    routes: [{ path: '/users', name: 'users', component: UsersView }],",
+        "  });",
+        "}",
+        "",
+      ]);
+
+      await expect(parseRouterFileFromCwd(routerEntry)).rejects.toThrow("generation.router.moduleShims");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("uses custom Nuxt page directories when deriving route metadata", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-nuxt-pages-"));
 
