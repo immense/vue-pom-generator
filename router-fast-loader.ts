@@ -47,12 +47,13 @@ interface FastRouterLoaderResult {
   exports: ModuleNamespace;
 }
 
-const moduleSourceExtensions = [".ts", ".tsx", ".js", ".mjs", ".cjs"] as const;
+const moduleSourceExtensions = [".ts", ".tsx", ".js", ".mjs", ".cjs", ".mts", ".cts"] as const;
 const supportedModuleExtensions = new Set<string>(moduleSourceExtensions);
+const styleAssetExtensions = new Set<string>([".css", ".scss", ".sass", ".less", ".styl"]);
 const explicitModuleExtensionRewrites = new Map<string, readonly string[]>([
   [".js", [".ts", ".tsx"]],
-  [".mjs", [".ts", ".tsx"]],
-  [".cjs", [".ts", ".tsx"]],
+  [".mjs", [".mts", ".ts", ".tsx"]],
+  [".cjs", [".cts", ".ts", ".tsx"]],
 ]);
 
 function getModuleCandidatePaths(basePath: string): string[] {
@@ -226,8 +227,12 @@ function makeImportsLazy(outputText: string): string {
 }
 
 function transpileModuleSource(source: string, filePath: string): string {
+  const extension = path.extname(filePath).toLowerCase();
+  const transpileFileName = extension === ".mts" || extension === ".cts"
+    ? `${filePath.slice(0, -extension.length)}.ts`
+    : filePath;
   const result = ts.transpileModule(source, {
-    fileName: filePath,
+    fileName: transpileFileName,
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022,
@@ -256,13 +261,37 @@ function transpileModuleSource(source: string, filePath: string): string {
 
 function loadVueRuntimeAndRouter(routerEntryAbs: string): Promise<{ vueRuntime: ModuleExportValue; vueRouter: ModuleNamespace }> {
   const projectRequire = createRequire(routerEntryAbs);
-  const vueRuntimePath = projectRequire.resolve("vue/dist/vue.runtime.esm-browser.prod.js");
-  const vueRouterPath = projectRequire.resolve("vue-router/dist/vue-router.cjs");
+  const resolveProjectModulePath = (specifier: string): string => {
+    try {
+      return projectRequire.resolve(specifier);
+    }
+    catch (error) {
+      throw new Error(
+        `[vue-pom-generator][router-introspection] Cannot resolve "${specifier}" from ${routerEntryAbs}. `
+        + "Install vue and vue-router in the project.",
+        { cause: error },
+      );
+    }
+  };
+  const vueRuntimePath = resolveProjectModulePath("vue/dist/vue.runtime.esm-browser.prod.js");
+  const vueRouterPath = resolveProjectModulePath("vue-router/dist/vue-router.cjs");
+
+  const readResolvedModule = async (filePath: string, label: string): Promise<string> => {
+    try {
+      return await readTextFileCached(filePath);
+    }
+    catch (error) {
+      throw new Error(
+        `[vue-pom-generator][router-introspection] Error while reading ${label} at ${filePath}: ${String(error)}`,
+        { cause: error },
+      );
+    }
+  };
 
   const load = async () => {
     const [vueRuntimeSource, vueRouterSource] = await Promise.all([
-      readTextFileCached(vueRuntimePath),
-      readTextFileCached(vueRouterPath),
+      readResolvedModule(vueRuntimePath, "Vue runtime"),
+      readResolvedModule(vueRouterPath, "vue-router"),
     ]);
 
     const encodedRuntime = Buffer.from(vueRuntimeSource, "utf8").toString("base64");
@@ -443,8 +472,18 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
         return vueRouter;
 
       const localBase = resolveAliasOrRelativeBase(cleanSpecifier, dirname);
-      if (localBase === null)
-        return projectRequire(cleanSpecifier) as ModuleExportValue;
+      if (localBase === null) {
+        try {
+          return projectRequire(cleanSpecifier) as ModuleExportValue;
+        }
+        catch (error) {
+          throw new Error(
+            `[vue-pom-generator][router-introspection] Cannot load module "${cleanSpecifier}" from ${filePath}: ${String(error)}. `
+            + "Install the package or add it to generation.router.moduleShims.",
+            { cause: error },
+          );
+        }
+      }
 
       const baseExtension = path.extname(localBase).toLowerCase();
       if (baseExtension === ".vue") {
@@ -457,7 +496,7 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
         return vueModule.exports;
       }
 
-      if (baseExtension === ".css" || baseExtension === ".scss" || baseExtension === ".sass" || baseExtension === ".less" || baseExtension === ".styl")
+      if (styleAssetExtensions.has(baseExtension))
         return createNonCodeModule();
       if (baseExtension === ".json") {
         let jsonSource: string;
@@ -471,10 +510,18 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
           );
         }
         try {
-          return {
+          const parsedJson = JSON.parse(jsonSource) as ModuleExportValue;
+          const jsonNamespace: ModuleNamespace = {
             __esModule: true,
-            default: JSON.parse(jsonSource) as ModuleExportValue,
+            default: parsedJson,
           };
+          if (parsedJson && typeof parsedJson === "object") {
+            for (const [key, value] of Object.entries(parsedJson as Record<string, ModuleExportValue>)) {
+              if (key !== "default" && key !== "__esModule")
+                jsonNamespace[key] = value;
+            }
+          }
+          return jsonNamespace;
         }
         catch (error) {
           throw new Error(

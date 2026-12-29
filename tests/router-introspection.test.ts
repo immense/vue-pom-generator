@@ -505,6 +505,141 @@ describe("parseRouterFileFromCwd", () => {
     }
   }, 120_000);
 
+  it("resolves NodeNext .mjs and .cjs imports to .mts and .cts sources", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-mts-cts-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      writeTypeScriptFile(path.join(tempRoot, "routePath.cts"), [
+        "export const usersPath = '/users';",
+        "",
+      ]);
+      writeTypeScriptFile(path.join(tempRoot, "routes.mts"), [
+        "import UsersView from './UsersView.vue';",
+        "import { usersPath } from './routePath.cjs';",
+        "",
+        "export const routes = [{ path: usersPath, name: 'users', component: UsersView }];",
+        "",
+      ]);
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import { routes } from './routes.mjs';",
+        "",
+        "export default function makeRouter() {",
+        "  return createRouter({ history: createMemoryHistory(), routes });",
+        "}",
+        "",
+      ]);
+
+      const result = await parseRouterFileFromCwd(routerEntry);
+      expect(result.routeNameMap.get("Users")).toBe("UsersView");
+      expect(result.routePathMap.get("/users")).toBe("UsersView");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("exposes top-level JSON keys as named imports", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-json-named-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      writeFile(
+        path.join(tempRoot, "config.json"),
+        JSON.stringify({ basePath: "/users", port: 3000 }),
+      );
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import UsersView from './UsersView.vue';",
+        "import config, { basePath, port } from './config.json';",
+        "",
+        "export default function makeRouter() {",
+        "  return createRouter({",
+        "    history: createMemoryHistory(),",
+        "    routes: [{ path: `${config.basePath}/${port}`, name: 'users', component: UsersView }],",
+        "  });",
+        "}",
+        "",
+      ]);
+
+      const result = await parseRouterFileFromCwd(routerEntry);
+      expect(result.routePathMap.get("/users/3000")).toBe("UsersView");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("adds introspection context when a router imports a missing package", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-missing-package-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import UsersView from './UsersView.vue';",
+        "import 'missing-router-package';",
+        "",
+        "export default function makeRouter() {",
+        "  return createRouter({",
+        "    history: createMemoryHistory(),",
+        "    routes: [{ path: '/users', name: 'users', component: UsersView }],",
+        "  });",
+        "}",
+        "",
+      ]);
+
+      let message = "";
+      try {
+        await parseRouterFileFromCwd(routerEntry);
+      }
+      catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toContain("[vue-pom-generator][router-introspection]");
+      expect(message).toContain("missing-router-package");
+      expect(message).toContain(routerEntry);
+      expect(message).toContain("generation.router.moduleShims");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("adds introspection context when vue-router is not installed", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-missing-vue-router-"));
+
+    try {
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "export default function makeRouter() {",
+        "  return { getRoutes: () => [] };",
+        "}",
+        "",
+      ]);
+
+      let message = "";
+      try {
+        await parseRouterFileFromCwd(routerEntry);
+      }
+      catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toContain("[vue-pom-generator][router-introspection]");
+      expect(message).toContain("vue-router");
+      expect(message).toContain(routerEntry);
+      expect(message).toContain("Install vue and vue-router");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("matches directory module shims when the router imports the index path", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-shim-index-"));
 
