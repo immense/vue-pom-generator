@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import type { Dirent } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
@@ -11,6 +10,7 @@ import type { ElementMetadata } from "../../metadata-collector";
 import { introspectRouterForPlugins } from "./route-introspection";
 import type { IComponentDependencies, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
+import { walkVueFiles } from "../fs-utils";
 import type { IncludeFilePredicate } from "../types";
 import type { VuePomGeneratorLogger } from "../logger";
 import { normalizePathKey, resolveComponentNameFromPath, safeRealpath } from "../path-utils";
@@ -143,48 +143,6 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
    * dev-server behavior (which does its own filesystem walk).
    */
   const supplementHierarchyFromFilesystem = async () => {
-    const readDirectoryIfExists = async (dir: string): Promise<Dirent[] | null> => {
-      try {
-        return await fs.promises.readdir(dir, { withFileTypes: true });
-      }
-      catch (error) {
-        if (error && typeof error === "object" && (Reflect.get(error, "code") === "ENOENT" || Reflect.get(error, "code") === "ENOTDIR"))
-          return null;
-        throw error;
-      }
-    };
-
-    const visitDirectory = async (dir: string, entries: Dirent[]): Promise<string[]> => {
-      const out: string[] = [];
-      const subdirectories: string[] = [];
-      for (const entry of entries) {
-        if (entry.isDirectory()) {
-          if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "dist")
-            continue;
-          subdirectories.push(path.join(dir, entry.name));
-          continue;
-        }
-        if (entry.isFile() && entry.name.endsWith(".vue"))
-          out.push(path.join(dir, entry.name));
-      }
-
-      subdirectories.reverse();
-      const childFileLists = await Promise.all(subdirectories.map(async (subdirectory) => {
-        const childEntries = await readDirectoryIfExists(subdirectory);
-        return childEntries ? await visitDirectory(subdirectory, childEntries) : [];
-      }));
-      for (const childFiles of childFileLists)
-        out.push(...childFiles);
-      return out;
-    };
-
-    const walkVueFilesRecursive = async (rootDir: string): Promise<string[] | null> => {
-      const entries = await readDirectoryIfExists(rootDir);
-      if (!entries)
-        return null;
-      return await visitDirectory(rootDir, entries);
-    };
-
     const knownVueFileComponents = new Map<string, string>();
     for (const [componentName, filePath] of vueFilesPathMap.entries())
       knownVueFileComponents.set(normalizePathKey(filePath), componentName);
@@ -194,7 +152,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
     for (const dir of getSourceDirs()) {
       const absDir = path.resolve(projectRootRef.current, dir);
       const walkedRoot = options.includeFile ? safeRealpath(absDir) : absDir;
-      const files = await walkVueFilesRecursive(walkedRoot);
+      const files = await walkVueFiles(walkedRoot);
       if (!files)
         continue;
       sourceDirectories++;

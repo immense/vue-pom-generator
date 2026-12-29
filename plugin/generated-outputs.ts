@@ -3,6 +3,9 @@ import fs from "node:fs";
 import type { Dirent } from "node:fs";
 import path from "node:path";
 
+import { readDirectoryIfExists } from "./fs-utils";
+import { normalizePathKey } from "./path-utils";
+
 export interface GeneratedFileOutput {
   filePath: string;
   content: string;
@@ -149,8 +152,10 @@ async function writeFileAtomically(filePath: string, content: string): Promise<v
     renamed = true;
   }
   finally {
-    if (!renamed)
-      await fs.promises.rm(temporaryPath, { force: true });
+    if (!renamed) {
+      // A leftover temp file is harmless; do not hide the original write or rename failure.
+      await fs.promises.rm(temporaryPath, { force: true }).catch(() => undefined);
+    }
   }
 }
 
@@ -164,10 +169,6 @@ async function writeFileIfChanged(filePath: string, content: string): Promise<vo
   await writeFileAtomically(filePath, content);
 }
 
-function normalizeDirectoryEntryKey(name: string): string {
-  return process.platform === "win32" ? name.toLowerCase() : name;
-}
-
 async function planOutputWrites(entries: ReadonlyArray<readonly [string, string]>): Promise<PendingOutputWrite[]> {
   const pending: PendingOutputWrite[] = [];
   const directoryCache = new Map<string, Promise<Map<string, Dirent> | null>>();
@@ -175,18 +176,13 @@ async function planOutputWrites(entries: ReadonlyArray<readonly [string, string]
     let cached = directoryCache.get(directory);
     if (!cached) {
       cached = (async () => {
-        try {
-          const directoryEntries = await fs.promises.readdir(directory, { withFileTypes: true });
-          const byName = new Map<string, Dirent>();
-          for (const entry of directoryEntries)
-            byName.set(normalizeDirectoryEntryKey(entry.name), entry);
-          return byName;
-        }
-        catch (error) {
-          if (error && typeof error === "object" && (Reflect.get(error, "code") === "ENOENT" || Reflect.get(error, "code") === "ENOTDIR"))
-            return null;
-          throw error;
-        }
+        const directoryEntries = await readDirectoryIfExists(directory);
+        if (!directoryEntries)
+          return null;
+        const byName = new Map<string, Dirent>();
+        for (const entry of directoryEntries)
+          byName.set(normalizePathKey(path.join(directory, entry.name)), entry);
+        return byName;
       })();
       directoryCache.set(directory, cached);
     }
@@ -195,7 +191,7 @@ async function planOutputWrites(entries: ReadonlyArray<readonly [string, string]
 
   const resolveExistingEntry = async (filePath: string): Promise<Dirent | undefined> => {
     const directoryEntries = await getDirectoryEntries(path.dirname(filePath));
-    const entry = directoryEntries?.get(normalizeDirectoryEntryKey(path.basename(filePath)));
+    const entry = directoryEntries?.get(normalizePathKey(filePath));
     if (entry && !entry.isFile()) {
       const isKnownNonRegular = entry.isSymbolicLink() || entry.isDirectory() || entry.isBlockDevice()
         || entry.isCharacterDevice() || entry.isFIFO() || entry.isSocket();
