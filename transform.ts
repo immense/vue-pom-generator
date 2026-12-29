@@ -18,7 +18,7 @@ import { createSimpleExpression, ElementTypes, NodeTypes, processExpression, isC
 import { parseExpression } from "@babel/parser"
 import { isIdentifierNode, isStringLiteralNode } from "./compiler/babel-guards";
 import path from "node:path";
-import fs from "node:fs";
+import { cachedNormalizedRealpath } from "./plugin/path-utils";
 import { TESTID_CLICK_EVENT_NAME } from "./click-instrumentation";
 import { createPomParameterSpec } from "./pom-params";
 import { createPomStringPattern } from "./pom-patterns";
@@ -645,37 +645,13 @@ function tryWrapClickDirectiveForTestEvents(
 
 let previousFileName = "";
 const hierarchyMap: HierarchyMap = new Map(); // key is child, value is parent
-const normalizedViewsDirAbsCache = new Map<string, string>();
-const normalizedFilePathCache = new Map<string, string>();
-
-function safeRealpath(p: string): string {
-  try {
-    return fs.existsSync(p) ? fs.realpathSync(p) : p;
-  } catch {
-    return p;
-  }
-}
 
 function getNormalizedViewsDirAbs(viewsDirAbs: string): string {
-  const resolved = path.resolve(viewsDirAbs);
-  const cached = normalizedViewsDirAbsCache.get(resolved);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const normalized = path.normalize(safeRealpath(resolved));
-  normalizedViewsDirAbsCache.set(resolved, normalized);
-  return normalized;
+  return cachedNormalizedRealpath(viewsDirAbs);
 }
 
 function getNormalizedFilePath(filePath: string): string {
-  const resolved = path.resolve(filePath);
-  const cached = normalizedFilePathCache.get(resolved);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const normalized = path.normalize(safeRealpath(resolved));
-  normalizedFilePathCache.set(resolved, normalized);
-  return normalized;
+  return cachedNormalizedRealpath(filePath);
 }
 
 /**

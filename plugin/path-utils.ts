@@ -14,6 +14,10 @@ export function toPosixSlashes(value: string): string {
   return out;
 }
 
+export function stripQuery(value: string): string {
+  return value.includes("?") ? value.substring(0, value.indexOf("?")) : value;
+}
+
 export function safeRealpath(value: string): string {
   try {
     return fs.realpathSync(value);
@@ -34,6 +38,19 @@ export function safeRealpath(value: string): string {
   return resolvedParent === parent
     ? value
     : path.join(resolvedParent, path.basename(value));
+}
+
+const normalizedRealpathCache = new Map<string, string>();
+
+export function cachedNormalizedRealpath(value: string): string {
+  const resolved = path.resolve(value);
+  const cached = normalizedRealpathCache.get(resolved);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const normalized = path.normalize(safeRealpath(resolved));
+  normalizedRealpathCache.set(resolved, normalized);
+  return normalized;
 }
 
 function normalizeScopePath(value: string, pathImpl: ScopePathApi = path): string {
@@ -112,6 +129,11 @@ function getPotentialComponentNameRoots(options: Omit<ResolveComponentNameOption
   return potentialRoots;
 }
 
+export function resetPathCaches(): void {
+  normalizedRealpathCache.clear();
+  potentialComponentNameRootsByOptions.clear();
+}
+
 /**
  * Derive a unique PascalCase class name for a Vue component from its file path.
  *
@@ -127,9 +149,7 @@ function getPotentialComponentNameRoots(options: Omit<ResolveComponentNameOption
 export function resolveComponentNameFromPath(options: ResolveComponentNameOptions): string {
   const { projectRoot, viewsDirAbs, sourceDirs, extraRoots = [] } = options;
 
-  const cleanFilename = options.filename.includes("?")
-    ? options.filename.substring(0, options.filename.indexOf("?"))
-    : options.filename;
+  const cleanFilename = stripQuery(options.filename);
 
   const absFilename = path.isAbsolute(cleanFilename)
     ? cleanFilename
@@ -167,9 +187,7 @@ export function isFileInConfiguredSourceScope(options: FileInConfiguredSourceSco
     return false;
   }
 
-  const cleanFilename = filename.includes("?")
-    ? filename.substring(0, filename.indexOf("?"))
-    : filename;
+  const cleanFilename = stripQuery(filename);
   const normalizedProjectRoot = normalizeScopePath(projectRoot, pathImpl);
   const normalizedAbsFilename = normalizeScopePath(
     pathImpl.isAbsolute(cleanFilename) ? cleanFilename : pathImpl.resolve(normalizedProjectRoot, cleanFilename),

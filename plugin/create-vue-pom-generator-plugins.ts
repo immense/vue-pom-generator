@@ -467,6 +467,13 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
   const configPlugin: PluginOption = {
     name: "vue-pom-generator-config",
     enforce: "pre",
+    buildStart() {
+      // Watch rebuilds reuse the same resolved config/process, so reset per build
+      // instead of relying only on the one-time configResolved reset.
+      if (commandRef.current === "build") {
+        resetWrapperContractCaches();
+      }
+    },
     async configResolved(config: ResolvedConfig) {
       projectRootRef.current = config.root;
       commandRef.current = config.command;

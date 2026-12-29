@@ -18,7 +18,7 @@ import type { CrossFileKeyRegistry } from "../transform";
 import type { IComponentDependencies, NativeWrappersMap } from "../utils";
 
 import type { VuePomGeneratorLogger } from "./logger";
-import { isFileInConfiguredSourceScope, resolveComponentNameFromPath, safeRealpath, toPosixSlashes } from "./path-utils";
+import { isFileInConfiguredSourceScope, resolveComponentNameFromPath, safeRealpath, stripQuery, toPosixSlashes } from "./path-utils";
 import type { ExistingIdBehavior, ExistingIdBehaviorConfig, IncludeFilePredicate, MissingSemanticNameBehavior, PomNameCollisionBehavior } from "./types";
 
 interface InternalFactoryOptions {
@@ -164,10 +164,6 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
   const lastAccessibilityWarningSignatureByComponent = new Map<string, string>();
   const componentNameByPath = new Map<string, string>();
   const sourceScopeByFilename = new Map<string, boolean>();
-
-  const stripQuery = (filename: string): string => {
-    return filename.includes("?") ? filename.substring(0, filename.indexOf("?")) : filename;
-  };
 
   const getComponentNameFromPath = (filename: string): string => {
     const cleanPath = stripQuery(filename);

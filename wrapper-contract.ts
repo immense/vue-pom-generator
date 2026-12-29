@@ -56,6 +56,7 @@ import { parse as parseSfc } from "@vue/compiler-sfc";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { resetPathCaches } from "./plugin/path-utils";
 
 export interface WrapperContract {
   /** One stable control role, or null when forwarding targets are non-interactive or polymorphic. */
@@ -1123,4 +1124,5 @@ export function resetWrapperContractCaches(): void {
   resolvedSfcPathByLookup.clear();
   normalizedWrapperSearchRootsByKey.clear();
   wrapperContractsByFilePath.clear();
+  resetPathCaches();
 }
