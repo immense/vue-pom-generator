@@ -424,7 +424,10 @@ function normalizeRouteComponentFilePath(
   }
 
   if (path.isAbsolute(cleanPath)) {
-    if (fs.existsSync(cleanPath) || !options.rootDir)
+    if (!options.rootDir)
+      return path.normalize(cleanPath);
+    const relativeToRoot = path.relative(options.rootDir, cleanPath);
+    if ((!relativeToRoot.startsWith("..") && !path.isAbsolute(relativeToRoot)) || fs.existsSync(cleanPath))
       return path.normalize(cleanPath);
     return path.normalize(path.resolve(options.rootDir, `.${cleanPath}`));
   }
