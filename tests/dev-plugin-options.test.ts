@@ -121,6 +121,53 @@ describe("dev processor option plumbing", () => {
     mocks.parseRouterFileFromCwd.mockReset();
   });
 
+  it("resets vue plugin caches on startup, watcher add, and watcher unlink", async () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-generator-dev-cache-reset-"));
+
+    try {
+      const pagePath = path.join(projectRoot, "src", "views", "MyPage.vue");
+      fs.mkdirSync(path.dirname(pagePath), { recursive: true });
+      fs.writeFileSync(pagePath, "<template><button>Save</button></template>", "utf8");
+
+      const resetVuePluginCaches = vi.fn();
+      const plugin = makeDevPlugin(projectRoot, { resetVuePluginCaches });
+      const devPlugin = plugin as { configureServer?: (server: DevServerStub) => void | Promise<void> };
+      const server = createDevServerStub();
+      if (!devPlugin.configureServer) {
+        throw new Error("Expected configureServer to exist");
+      }
+      await devPlugin.configureServer(server);
+      await waitForCallCount(() => mocks.generateFiles.mock.calls.length > 0);
+
+      expect(resetVuePluginCaches).toHaveBeenCalledTimes(1);
+
+      const addedPath = path.join(projectRoot, "src", "views", "NewPage.vue");
+      const addHandler = server.watcher.on.mock.calls.find(call => call[0] === "add")?.[1] as
+        | ((filePath: string) => void)
+        | undefined;
+      if (!addHandler) {
+        throw new Error("Expected a watcher add handler");
+      }
+      fs.writeFileSync(addedPath, "<template><button>Add</button></template>", "utf8");
+      addHandler(addedPath);
+      await waitForCallCount(() => resetVuePluginCaches.mock.calls.length >= 2);
+      expect(resetVuePluginCaches).toHaveBeenCalledTimes(2);
+
+      const unlinkHandler = server.watcher.on.mock.calls.find(call => call[0] === "unlink")?.[1] as
+        | ((filePath: string) => void)
+        | undefined;
+      if (!unlinkHandler) {
+        throw new Error("Expected a watcher unlink handler");
+      }
+      unlinkHandler(pagePath);
+      await waitForCallCount(() => resetVuePluginCaches.mock.calls.length >= 3);
+      expect(resetVuePluginCaches).toHaveBeenCalledTimes(3);
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
   it("passes collision and route context options into snapshot generation", async () => {
     const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-generator-dev-"));
 
