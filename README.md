@@ -746,6 +746,8 @@ Vue-router introspection loads your router entry in-process, with lazy module ed
 - wildcard `*` exports are not supported
 - only direct, default, and namespace imports are evaluated lazily; `export * from` re-exports are evaluated eagerly and should be shimmed if they reach browser-only modules
 - `import.meta.glob(...)` is not expanded during router introspection; use explicit imports for route components, or shim the module
+- relative imports may use explicit `.js`, `.mjs`, or `.cjs` extensions; TypeScript `.ts` and `.tsx` files are also tried when resolving those paths
+- if a router module fails to compile or evaluate, the error includes the module file path and keeps the original error as `cause`
 
 Without `moduleShims`, router introspection can fail even though your app itself runs fine.
 

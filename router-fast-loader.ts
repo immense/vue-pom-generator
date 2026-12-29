@@ -55,14 +55,11 @@ const explicitModuleExtensionRewrites = new Map<string, readonly string[]>([
   [".cjs", [".ts", ".tsx"]],
 ]);
 
-function getShimCandidatePaths(basePath: string): string[] {
-  return [basePath, ...moduleSourceExtensions.map(extension => `${basePath}${extension}`)];
-}
-
-function getSourceCandidatePaths(basePath: string): string[] {
+function getModuleCandidatePaths(basePath: string): string[] {
   const extension = path.extname(basePath).toLowerCase();
   if (!extension) {
     return [
+      basePath,
       ...moduleSourceExtensions.map(candidateExtension => `${basePath}${candidateExtension}`),
       ...moduleSourceExtensions.map(candidateExtension => path.join(basePath, `index${candidateExtension}`)),
     ];
@@ -332,7 +329,7 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
     shimMap.set(normalizeModuleResolutionKey(moduleSource), shimNamespace);
     if (moduleSource.startsWith("@/")) {
       const absoluteNoExt = path.resolve(routerCwd, moduleSource.slice(2));
-      for (const candidate of getShimCandidatePaths(absoluteNoExt))
+      for (const candidate of getModuleCandidatePaths(absoluteNoExt))
         shimMap.set(normalizeModuleResolutionKey(candidate), shimNamespace);
     }
   }
@@ -359,7 +356,7 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
     const base = resolveAliasOrRelativeBase(specifier, dirname);
     if (!base)
       return null;
-    for (const candidate of getShimCandidatePaths(base)) {
+    for (const candidate of getModuleCandidatePaths(base)) {
       const shim = shimMap.get(normalizeModuleResolutionKey(candidate));
       if (shim)
         return shim;
@@ -372,7 +369,7 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
     if (extension && !supportedModuleExtensions.has(extension))
       throw new Error(`[vue-pom-generator][router-introspection] Unsupported module during router introspection: ${basePath}`);
 
-    for (const candidate of getSourceCandidatePaths(basePath)) {
+    for (const candidate of getModuleCandidatePaths(basePath)) {
       try {
         return {
           filePath: path.resolve(candidate),
