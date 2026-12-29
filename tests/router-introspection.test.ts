@@ -474,6 +474,72 @@ describe("parseRouterFileFromCwd", () => {
     }
   }, 120_000);
 
+  it("resolves NodeNext-style .js relative imports to TypeScript source files", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-js-extension-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      writeTypeScriptFile(path.join(tempRoot, "routes.ts"), [
+        "import UsersView from './UsersView.vue';",
+        "",
+        "export const routes = [{ path: '/users', name: 'users', component: UsersView }];",
+        "",
+      ]);
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import { routes } from './routes.js';",
+        "",
+        "export default function makeRouter() {",
+        "  return createRouter({ history: createMemoryHistory(), routes });",
+        "}",
+        "",
+      ]);
+
+      const result = await parseRouterFileFromCwd(routerEntry);
+      expect(result.routeNameMap.get("Users")).toBe("UsersView");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("reports the failing module path when router module evaluation throws", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-eval-error-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      const failingModulePath = path.join(tempRoot, "throws.ts");
+      writeTypeScriptFile(failingModulePath, [
+        "throw new Error('router module failed');",
+        "",
+      ]);
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import UsersView from './UsersView.vue';",
+        "import './throws';",
+        "",
+        "export default function makeRouter() {",
+        "  return createRouter({",
+        "    history: createMemoryHistory(),",
+        "    routes: [{ path: '/users', name: 'users', component: UsersView }],",
+        "  });",
+        "}",
+        "",
+      ]);
+
+      const failure = await parseRouterFileFromCwd(routerEntry).then(() => null, error => error);
+      expect(String(failure)).toContain(path.resolve(failingModulePath));
+      expect(String(failure)).toContain("router module failed");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("uses custom Nuxt page directories when deriving route metadata", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-nuxt-pages-"));
 

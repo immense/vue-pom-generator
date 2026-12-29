@@ -47,6 +47,36 @@ interface FastRouterLoaderResult {
   exports: ModuleNamespace;
 }
 
+const moduleSourceExtensions = [".ts", ".tsx", ".js", ".mjs", ".cjs"] as const;
+const supportedModuleExtensions = new Set<string>(moduleSourceExtensions);
+const explicitModuleExtensionRewrites = new Map<string, readonly string[]>([
+  [".js", [".ts", ".tsx"]],
+  [".mjs", [".ts", ".tsx"]],
+  [".cjs", [".ts", ".tsx"]],
+]);
+
+function getShimCandidatePaths(basePath: string): string[] {
+  return [basePath, ...moduleSourceExtensions.map(extension => `${basePath}${extension}`)];
+}
+
+function getSourceCandidatePaths(basePath: string): string[] {
+  const extension = path.extname(basePath).toLowerCase();
+  if (!extension) {
+    return [
+      ...moduleSourceExtensions.map(candidateExtension => `${basePath}${candidateExtension}`),
+      ...moduleSourceExtensions.map(candidateExtension => path.join(basePath, `index${candidateExtension}`)),
+    ];
+  }
+  const candidates = [basePath];
+  const rewrites = explicitModuleExtensionRewrites.get(extension);
+  if (rewrites) {
+    const stem = basePath.slice(0, -extension.length);
+    for (const rewrite of rewrites)
+      candidates.push(`${stem}${rewrite}`);
+  }
+  return candidates;
+}
+
 const lazyModuleHelperSource = `
 const __vpgLazyModule = (load) => {
   let loaded;
@@ -239,25 +269,51 @@ function loadVueRuntimeAndRouter(routerEntryAbs: string): Promise<{ vueRuntime: 
     ]);
 
     const encodedRuntime = Buffer.from(vueRuntimeSource, "utf8").toString("base64");
-    const vueRuntime = await import(`data:text/javascript;base64,${encodedRuntime}`);
+    let vueRuntime: ModuleExportValue;
+    try {
+      vueRuntime = await import(`data:text/javascript;base64,${encodedRuntime}`);
+    }
+    catch (error) {
+      throw new Error(
+        `[vue-pom-generator][router-introspection] Error while loading ${vueRuntimePath}: ${String(error)}`,
+        { cause: error },
+      );
+    }
 
     const vueRouterModule: CommonJsModule = { exports: {} };
-    // eslint-disable-next-line no-new-func -- execute the project's resolved vue-router CJS without Node's slow module resolution path
-    const executeVueRouter = new Function("exports", "require", "module", vueRouterSource) as CommonJsModuleFunction;
-    executeVueRouter(
-      vueRouterModule.exports,
-      (specifier: string) => {
-        if (specifier === "vue")
-          return vueRuntime;
-        if (specifier === "@vue/devtools-api")
-          return devtoolsApiStub;
-        throw new Error(`[vue-pom-generator][router-introspection] Unexpected vue-router dependency "${specifier}".`);
-      },
-      vueRouterModule,
-      vueRouterPath,
-      path.dirname(vueRouterPath),
-      createImportMeta(vueRouterPath),
-    );
+    let executeVueRouter: CommonJsModuleFunction;
+    try {
+      // eslint-disable-next-line no-new-func -- execute the project's resolved vue-router CJS without Node's slow module resolution path
+      executeVueRouter = new Function("exports", "require", "module", vueRouterSource) as CommonJsModuleFunction;
+    }
+    catch (error) {
+      throw new Error(
+        `[vue-pom-generator][router-introspection] Error while compiling ${vueRouterPath}: ${String(error)}`,
+        { cause: error },
+      );
+    }
+    try {
+      executeVueRouter(
+        vueRouterModule.exports,
+        (specifier: string) => {
+          if (specifier === "vue")
+            return vueRuntime;
+          if (specifier === "@vue/devtools-api")
+            return devtoolsApiStub;
+          throw new Error(`[vue-pom-generator][router-introspection] Unexpected vue-router dependency "${specifier}".`);
+        },
+        vueRouterModule,
+        vueRouterPath,
+        path.dirname(vueRouterPath),
+        createImportMeta(vueRouterPath),
+      );
+    }
+    catch (error) {
+      throw new Error(
+        `[vue-pom-generator][router-introspection] Error while evaluating ${vueRouterPath}: ${String(error)}`,
+        { cause: error },
+      );
+    }
 
     return { vueRuntime, vueRouter: vueRouterModule.exports };
   };
@@ -276,7 +332,7 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
     shimMap.set(normalizeModuleResolutionKey(moduleSource), shimNamespace);
     if (moduleSource.startsWith("@/")) {
       const absoluteNoExt = path.resolve(routerCwd, moduleSource.slice(2));
-      for (const candidate of [absoluteNoExt, `${absoluteNoExt}.ts`, `${absoluteNoExt}.tsx`, `${absoluteNoExt}.js`, `${absoluteNoExt}.mjs`, `${absoluteNoExt}.cjs`])
+      for (const candidate of getShimCandidatePaths(absoluteNoExt))
         shimMap.set(normalizeModuleResolutionKey(candidate), shimNamespace);
     }
   }
@@ -303,15 +359,7 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
     const base = resolveAliasOrRelativeBase(specifier, dirname);
     if (!base)
       return null;
-    const candidates = [
-      base,
-      `${base}.ts`,
-      `${base}.tsx`,
-      `${base}.js`,
-      `${base}.mjs`,
-      `${base}.cjs`,
-    ];
-    for (const candidate of candidates) {
+    for (const candidate of getShimCandidatePaths(base)) {
       const shim = shimMap.get(normalizeModuleResolutionKey(candidate));
       if (shim)
         return shim;
@@ -319,24 +367,12 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
     return null;
   };
 
-  const readSource = (basePath: string, allowEntryExtension: boolean): SourceReadResult | null => {
+  const readSource = (basePath: string): SourceReadResult | null => {
     const extension = path.extname(basePath).toLowerCase();
-    const candidates = extension
-      ? [basePath]
-      : [
-          `${basePath}.ts`,
-          `${basePath}.tsx`,
-          path.join(basePath, "index.ts"),
-          path.join(basePath, "index.tsx"),
-        ];
+    if (extension && !supportedModuleExtensions.has(extension))
+      throw new Error(`[vue-pom-generator][router-introspection] Unsupported module during router introspection: ${basePath}`);
 
-    for (const candidate of candidates) {
-      const candidateExtension = path.extname(candidate).toLowerCase();
-      if (!allowEntryExtension && candidateExtension !== ".ts" && candidateExtension !== ".tsx") {
-        if (candidate === basePath && extension)
-          throw new Error(`[vue-pom-generator][router-introspection] Unsupported module during router introspection: ${candidate}`);
-        continue;
-      }
+    for (const candidate of getSourceCandidatePaths(basePath)) {
       try {
         return {
           filePath: path.resolve(candidate),
@@ -382,7 +418,7 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
     }
 
     const loadSourceModule = (basePath: string): ModuleExportValue => {
-      const resolved = readSource(basePath, false);
+      const resolved = readSource(basePath);
       if (!resolved) {
         throw new Error(`[vue-pom-generator][router-introspection] Cannot resolve module "${basePath}" from ${filePath}.`);
       }
