@@ -30,9 +30,10 @@ export type MissingSemanticNameBehavior = "error" | "ignore";
  */
 export type PomNameCollisionBehavior = "error" | "warn" | "suffix";
 
-type RouterModuleShimPrimitive = string | number | boolean | null | undefined;
+export type RouterModuleShimPrimitive = string | number | boolean | null | undefined;
 export type RouterModuleShimFunction = (...args: Array<object | RouterModuleShimPrimitive>) => object | RouterModuleShimPrimitive;
 export type RouterModuleShimDefinition = string[] | Record<string, RouterModuleShimFunction>;
+export type RouterModuleShimExports = Record<string, RouterModuleShimFunction>;
 
 export interface VuePomGeneratorRuntimeAnnotatorUiOptions {
   /**

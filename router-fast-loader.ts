@@ -8,10 +8,7 @@ import { ts } from "ts-morph";
 import type { Expression, Node, SourceFile } from "typescript";
 
 import { toPosixSlashes } from "./plugin/path-utils";
-
-type RouterModuleShimPrimitive = string | number | boolean | null | undefined;
-type RouterModuleShimFunction = (...args: Array<object | RouterModuleShimPrimitive>) => object | RouterModuleShimPrimitive;
-type RouterModuleShimExports = Record<string, RouterModuleShimFunction>;
+import type { RouterModuleShimExports, RouterModuleShimPrimitive } from "./plugin/types";
 
 type ModuleExportValue = object | RouterModuleShimPrimitive;
 type ModuleNamespace = Record<string, ModuleExportValue>;
@@ -364,16 +361,25 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
     moduleCache.set(filePath, moduleObject);
     const dirname = path.dirname(filePath);
     const outputText = transpileModuleSource(source, filePath);
-    // eslint-disable-next-line no-new-func -- execute the transpiled router module with a synchronous local require
-    const executeModule = new Function(
-      "exports",
-      "require",
-      "module",
-      "__filename",
-      "__dirname",
-      "__vpgImportMeta",
-      outputText,
-    ) as CommonJsModuleFunction;
+    let executeModule: CommonJsModuleFunction;
+    try {
+      // eslint-disable-next-line no-new-func -- execute the transpiled router module with a synchronous local require
+      executeModule = new Function(
+        "exports",
+        "require",
+        "module",
+        "__filename",
+        "__dirname",
+        "__vpgImportMeta",
+        outputText,
+      ) as CommonJsModuleFunction;
+    }
+    catch (error) {
+      throw new Error(
+        `[vue-pom-generator][router-introspection] Error while compiling ${filePath}: ${String(error)}`,
+        { cause: error },
+      );
+    }
 
     const loadSourceModule = (basePath: string): ModuleExportValue => {
       const resolved = readSource(basePath, false);
@@ -427,14 +433,22 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
       return loadSourceModule(localBase);
     };
 
-    executeModule(
-      moduleObject.exports,
-      localRequire,
-      moduleObject,
-      filePath,
-      dirname,
-      createImportMeta(filePath),
-    );
+    try {
+      executeModule(
+        moduleObject.exports,
+        localRequire,
+        moduleObject,
+        filePath,
+        dirname,
+        createImportMeta(filePath),
+      );
+    }
+    catch (error) {
+      throw new Error(
+        `[vue-pom-generator][router-introspection] Error while evaluating ${filePath}: ${String(error)}`,
+        { cause: error },
+      );
+    }
     return moduleObject.exports;
   };
 

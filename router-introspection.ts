@@ -3,8 +3,10 @@ import path from "node:path";
 import process from "node:process";
 import type { RouteLocationNormalizedLoaded, Router, RouteRecordNormalized } from "vue-router";
 import { resolveComponentNameFromPath } from "./plugin/path-utils";
+import type { RouterModuleShimDefinition, RouterModuleShimExports, RouterModuleShimFunction } from "./plugin/types";
 import { loadRouterModuleFast } from "./router-fast-loader";
 import { isAsciiDigitCode, isAsciiLetterCode, toPascalCase } from "./utils";
+export type { RouterModuleShimDefinition, RouterModuleShimFunction } from "./plugin/types";
 
 // Router introspection installs a global DOM shim.
 // When called concurrently (e.g. multiple Vitest files running in parallel), those operations can
@@ -56,12 +58,6 @@ export interface RouterIntrospectionOptions {
    */
   collectComponentFiles?: boolean;
 }
-
-type RouterModuleShimPrimitive = string | number | boolean | null | undefined;
-export type RouterModuleShimFunction = (...args: Array<object | RouterModuleShimPrimitive>) => object | RouterModuleShimPrimitive;
-export type RouterModuleShimDefinition = string[] | Record<string, RouterModuleShimFunction>;
-
-type RouterModuleShimExports = Record<string, RouterModuleShimFunction>;
 
 function isIdentifierStartCode(code: number) {
   return code === 95 || code === 36 || isAsciiLetterCode(code);
