@@ -460,11 +460,28 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
       if (baseExtension === ".css" || baseExtension === ".scss" || baseExtension === ".sass" || baseExtension === ".less" || baseExtension === ".styl")
         return createNonCodeModule();
       if (baseExtension === ".json") {
-        const jsonSource = fs.readFileSync(localBase, "utf8");
-        return {
-          __esModule: true,
-          default: JSON.parse(jsonSource) as ModuleExportValue,
-        };
+        let jsonSource: string;
+        try {
+          jsonSource = fs.readFileSync(localBase, "utf8");
+        }
+        catch (error) {
+          throw new Error(
+            `[vue-pom-generator][router-introspection] Error while reading JSON module ${localBase}: ${String(error)}`,
+            { cause: error },
+          );
+        }
+        try {
+          return {
+            __esModule: true,
+            default: JSON.parse(jsonSource) as ModuleExportValue,
+          };
+        }
+        catch (error) {
+          throw new Error(
+            `[vue-pom-generator][router-introspection] Error while parsing JSON module ${localBase}: ${String(error)}`,
+            { cause: error },
+          );
+        }
       }
 
       return loadSourceModule(localBase);

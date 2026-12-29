@@ -612,6 +612,37 @@ describe("parseRouterFileFromCwd", () => {
     }
   }, 120_000);
 
+  it("reports the JSON file path when a router JSON import is malformed", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-malformed-json-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      const configPath = path.join(tempRoot, "config.json");
+      writeFile(configPath, "{ broken");
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import UsersView from './UsersView.vue';",
+        "import config from './config.json';",
+        "",
+        "export default function makeRouter() {",
+        "  void config;",
+        "  return createRouter({",
+        "    history: createMemoryHistory(),",
+        "    routes: [{ path: '/users', name: 'users', component: UsersView }],",
+        "  });",
+        "}",
+        "",
+      ]);
+
+      await expect(parseRouterFileFromCwd(routerEntry)).rejects.toThrow(configPath);
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("points unsupported router module extensions to moduleShims", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-unsupported-module-"));
 
