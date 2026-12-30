@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { introspectNuxtPages, parseRouterFileFromCwd } from "../router-introspection";
 import { renderTypeScriptLines } from "../typescript-codegen";
@@ -742,6 +742,104 @@ describe("parseRouterFileFromCwd", () => {
         moduleShims: { "./store": ["useStore"] },
       });
       expect(result.routeNameMap.get("Users")).toBe("UsersView");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("re-raises lazy module evaluation failures instead of poisoning later accesses", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-lazy-failure-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      writeTypeScriptFile(path.join(tempRoot, "boom.ts"), [
+        "export function fail() {}",
+        "throw new Error('lazy boom');",
+        "",
+      ]);
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import UsersView from './UsersView.vue';",
+        "import { fail } from './boom';",
+        "",
+        "export default function makeRouter() {",
+        "  const messages: string[] = [];",
+        "  try { fail(); } catch (error) { messages.push(error instanceof Error ? error.message : String(error)); }",
+        "  try { fail(); } catch (error) { messages.push(error instanceof Error ? error.message : String(error)); }",
+        "  throw new Error(messages.join(' || '));",
+        "}",
+        "",
+      ]);
+
+      let message = "";
+      try {
+        await parseRouterFileFromCwd(routerEntry);
+      }
+      catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      const occurrences = message.split("boom.ts").length - 1;
+      expect(occurrences).toBeGreaterThanOrEqual(2);
+      expect(message).not.toContain("Cannot convert undefined or null to object");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("reports the candidate path when a router module source cannot be read", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-read-error-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      const unreadablePath = path.join(tempRoot, "unreadable.ts");
+      writeTypeScriptFile(unreadablePath, [
+        "export const value = 1;",
+        "",
+      ]);
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import UsersView from './UsersView.vue';",
+        "import './unreadable';",
+        "",
+        "export default function makeRouter() {",
+        "  return createRouter({",
+        "    history: createMemoryHistory(),",
+        "    routes: [{ path: '/users', name: 'users', component: UsersView }],",
+        "  });",
+        "}",
+        "",
+      ]);
+
+      const originalReadFileSync = fs.readFileSync;
+      const readSpy = vi.spyOn(fs, "readFileSync").mockImplementation((...args) => {
+        const [target] = args;
+        if (typeof target === "string" && path.resolve(target) === unreadablePath) {
+          const error = Object.assign(new Error("permission denied"), { code: "EACCES" });
+          throw error;
+        }
+        return originalReadFileSync(...args);
+      });
+
+      try {
+        let message = "";
+        try {
+          await parseRouterFileFromCwd(routerEntry);
+        }
+        catch (error) {
+          message = error instanceof Error ? error.message : String(error);
+        }
+        expect(message).toContain("[vue-pom-generator][router-introspection]");
+        expect(message).toContain("Error while reading module");
+        expect(message).toContain(unreadablePath);
+      } finally {
+        readSpy.mockRestore();
+      }
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }

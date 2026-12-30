@@ -79,7 +79,13 @@ const lazyModuleHelperSource = `
 const __vpgLazyModule = (load) => {
   let loaded;
   let has = false;
-  const get = () => has ? loaded : (has = true, loaded = load());
+  const get = () => {
+    if (!has) {
+      loaded = load();
+      has = true;
+    }
+    return loaded;
+  };
   return new Proxy(function () {}, {
     get(_t, prop) { return Reflect.get(get(), prop); },
     has(_t, prop) { return Reflect.has(get(), prop); },
@@ -427,9 +433,9 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
       return cached.exports;
 
     const moduleObject: CommonJsModule = { exports: {} };
-    moduleCache.set(filePath, moduleObject);
     const dirname = path.dirname(filePath);
     const outputText = transpileModuleSource(source, filePath);
+    moduleCache.set(filePath, moduleObject);
     let executeModule: CommonJsModuleFunction;
     try {
       // eslint-disable-next-line no-new-func -- execute the transpiled router module with a synchronous local require
@@ -444,6 +450,7 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
       ) as CommonJsModuleFunction;
     }
     catch (error) {
+      moduleCache.delete(filePath);
       throw new Error(
         `[vue-pom-generator][router-introspection] Error while compiling ${filePath}: ${String(error)}`,
         { cause: error },
@@ -548,6 +555,7 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
       );
     }
     catch (error) {
+      moduleCache.delete(filePath);
       throw new Error(
         `[vue-pom-generator][router-introspection] Error while evaluating ${filePath}: ${String(error)}`,
         { cause: error },
