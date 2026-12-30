@@ -50,6 +50,7 @@ interface FastRouterLoaderResult {
 const moduleSourceExtensions = [".ts", ".tsx", ".js", ".mjs", ".cjs", ".mts", ".cts"] as const;
 const supportedModuleExtensions = new Set<string>(moduleSourceExtensions);
 const styleAssetExtensions = new Set<string>([".css", ".scss", ".sass", ".less", ".styl"]);
+const commonJsOnlyExtensions = new Set<string>([".mts", ".cts"]);
 const explicitModuleExtensionRewrites = new Map<string, readonly string[]>([
   [".js", [".ts", ".tsx"]],
   [".mjs", [".mts", ".ts", ".tsx"]],
@@ -234,8 +235,8 @@ function makeImportsLazy(outputText: string): string {
 
 function transpileModuleSource(source: string, filePath: string): string {
   const extension = path.extname(filePath).toLowerCase();
-  const transpileFileName = extension === ".mts" || extension === ".cts"
-    ? `${filePath.slice(0, -extension.length)}.ts`
+  const transpileFileName = commonJsOnlyExtensions.has(extension)
+    ? `${filePath.slice(0, -extension.length)}${moduleSourceExtensions[0]}`
     : filePath;
   const result = ts.transpileModule(source, {
     fileName: transpileFileName,
