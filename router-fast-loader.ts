@@ -412,7 +412,10 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
       catch (error) {
         if (error && typeof error === "object" && isMissingPathError(error))
           continue;
-        throw error;
+        throw new Error(
+          `[vue-pom-generator][router-introspection] Error while reading module ${path.resolve(candidate)}: ${String(error)}`,
+          { cause: error },
+        );
       }
     }
     return null;
