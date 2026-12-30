@@ -86,3 +86,8 @@ every compiled component.
 Filesystem walks during `buildEnd` run concurrently, skip canonical path
 resolution for files already seen by the build transform, and generated outputs
 are verified and written with bounded async I/O and directory listings.
+
+Route introspection transpiles the router graph in-process instead of creating
+a Vite SSR server. Its imports are evaluated lazily, so modules only reachable
+from navigation guards are not loaded, and the Vue runtime and Vue Router are
+loaded directly rather than through Node's package resolver.

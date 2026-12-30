@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
-import type { Plugin as VitePlugin } from "vite";
 import type { RouteLocationNormalizedLoaded, Router, RouteRecordNormalized } from "vue-router";
 import { resolveComponentNameFromPath } from "./plugin/path-utils";
+import type { RouterModuleShimDefinition, RouterModuleShimExports, RouterModuleShimFunction } from "./plugin/types";
+import { loadRouterModuleFast } from "./router-fast-loader";
 import { isAsciiDigitCode, isAsciiLetterCode, toPascalCase } from "./utils";
+export type { RouterModuleShimDefinition, RouterModuleShimFunction } from "./plugin/types";
 
-// Router introspection spins up a short-lived Vite SSR server and installs a global DOM shim.
+// Router introspection installs a global DOM shim.
 // When called concurrently (e.g. multiple Vitest files running in parallel), those operations can
 // interfere with each other and lead to hangs/timeouts. Serialize calls within a single process.
 let routerIntrospectionQueue: Promise<void> = Promise.resolve();
@@ -56,16 +57,6 @@ export interface RouterIntrospectionOptions {
    * components the route renders (parent route components first, every named view included).
    */
   collectComponentFiles?: boolean;
-}
-
-type RouterModuleShimPrimitive = string | number | boolean | null | undefined;
-export type RouterModuleShimFunction = (...args: Array<object | RouterModuleShimPrimitive>) => object | RouterModuleShimPrimitive;
-export type RouterModuleShimDefinition = string[] | Record<string, RouterModuleShimFunction>;
-
-type RouterModuleShimExports = Record<string, RouterModuleShimFunction>;
-
-interface GlobalRouterModuleShimRegistry {
-  __VUE_TESTID_ROUTER_INTROSPECTION_SHIMS__?: Record<string, RouterModuleShimExports>;
 }
 
 function isIdentifierStartCode(code: number) {
@@ -172,135 +163,6 @@ function normalizeRouterIntrospectionModuleShims(moduleShims: RouterIntrospectio
     normalized[moduleSource] = exports;
   }
   return normalized;
-}
-
-function normalizeModuleResolutionKey(value: string) {
-  let normalized = "";
-  for (const character of value) {
-    normalized += character === "\\" ? "/" : character;
-  }
-  return path.posix.normalize(normalized);
-}
-
-function createRouterIntrospectionVueStubPlugin(options: { routerEntryAbs: string; moduleShims?: Record<string, RouterModuleShimExports> }): VitePlugin {
-  const routerEntryAbs = path.resolve(options.routerEntryAbs);
-  const normalizedRouterEntryAbs = normalizeModuleResolutionKey(routerEntryAbs);
-  const projectRoot = path.dirname(routerEntryAbs);
-  const shimVirtualIdPrefix = "\0vue-testid-router-introspection-shim:";
-  const shimVirtualIdsBySource = new Map<string, string>();
-  const shimExportsByVirtualId = new Map<string, RouterModuleShimExports>();
-  const addShimMatcher = (source: string, virtualId: string) => {
-		shimVirtualIdsBySource.set(normalizeModuleResolutionKey(source), virtualId);
-  };
-
-  for (const [moduleSource, shimExports] of Object.entries(options.moduleShims ?? {})) {
-    const virtualId = `${shimVirtualIdPrefix}${encodeURIComponent(moduleSource)}`;
-    addShimMatcher(moduleSource, virtualId);
-    if (moduleSource.startsWith("@/")) {
-      const withoutAlias = moduleSource.slice(2);
-      const absoluteNoExt = path.resolve(projectRoot, withoutAlias);
-      addShimMatcher(absoluteNoExt, virtualId);
-      addShimMatcher(`${absoluteNoExt}.ts`, virtualId);
-      addShimMatcher(`${absoluteNoExt}.tsx`, virtualId);
-      addShimMatcher(`${absoluteNoExt}.js`, virtualId);
-      addShimMatcher(`${absoluteNoExt}.mjs`, virtualId);
-      addShimMatcher(`${absoluteNoExt}.cjs`, virtualId);
-    }
-    shimExportsByVirtualId.set(virtualId, shimExports);
-  }
-
-  return {
-    name: "vue-testid-router-introspection-vue-stub",
-    enforce: "pre",
-    resolveId(source) {
-      const virtualId = shimVirtualIdsBySource.get(normalizeModuleResolutionKey(source));
-      if (virtualId)
-        return virtualId;
-      return null;
-    },
-    load(id) {
-      // Vite passes plugin `load(id)` a *resolved* id. In practice this is usually a normalized absolute
-      // filesystem path (posix separators) or a Vite fs-prefixed path like `/@fs/<abs>`, optionally with
-      // a query string (e.g. `?v=...`). Virtual ids (starting with `\0`) may also appear.
-      //
-      // During router introspection we want to:
-      // - Allow loading the router entry itself
-      // - Stub `.vue` imports with a minimal component object
-      // - Reject everything else (especially node_modules)
-
-      // Strip query string (e.g. ?v=... or ?import).
-      const queryIndex = id.indexOf("?");
-      const cleanId = queryIndex === -1 ? id : id.slice(0, queryIndex);
-
-      const shimExports = shimExportsByVirtualId.get(cleanId);
-      if (shimExports) {
-        const globalRegistry = globalThis as GlobalRouterModuleShimRegistry;
-        if (!globalRegistry.__VUE_TESTID_ROUTER_INTROSPECTION_SHIMS__)
-          globalRegistry.__VUE_TESTID_ROUTER_INTROSPECTION_SHIMS__ = {};
-        globalRegistry.__VUE_TESTID_ROUTER_INTROSPECTION_SHIMS__[cleanId] = shimExports;
-
-        const sortedExportNames = Object.keys(shimExports).sort((a, b) => a.localeCompare(b));
-        const lines = [
-          `const __shim = globalThis.__VUE_TESTID_ROUTER_INTROSPECTION_SHIMS__[${JSON.stringify(cleanId)}];`,
-        ];
-        for (const exportName of sortedExportNames) {
-          if (exportName === "default")
-            continue;
-          lines.push(`export const ${exportName} = __shim[${JSON.stringify(exportName)}];`);
-        }
-        if (sortedExportNames.includes("default"))
-          lines.push(`export default __shim[${JSON.stringify("default")}];`);
-        return lines.join("\n");
-      }
-
-      // Virtual modules should not be handled here.
-      if (cleanId.startsWith("\0"))
-        return null;
-
-      // During SSR evaluation Vite may pass internal ids that are not filesystem paths.
-      // Let Vite handle those rather than throwing and aborting router introspection.
-      if (
-        cleanId.startsWith("node:")
-        || cleanId.startsWith("virtual:")
-        || cleanId.startsWith("vite:")
-        || cleanId.startsWith("/@id/")
-      ) {
-        return null;
-      }
-
-      // Handle Vite /@fs/ prefix (absolute filesystem path outside root).
-      const fsPath = cleanId.startsWith("/@fs/") ? cleanId.slice("/@fs/".length) : cleanId;
-      const normalizedFsPath = path.isAbsolute(fsPath) ? normalizeModuleResolutionKey(path.resolve(fsPath)) : normalizeModuleResolutionKey(fsPath);
-
-      // Always allow the router entry itself to be loaded by Vite/Node.
-      // Note: Vite may normalize paths with posix separators. We always compare resolved absolute paths.
-      if (path.isAbsolute(fsPath) && normalizedFsPath === normalizedRouterEntryAbs)
-        return null;
-
-      // If this still isn't a filesystem absolute path, it's not something we should stub.
-      // Returning null means "not handled".
-      if (!path.isAbsolute(fsPath))
-        return null;
-
-      // Disallow anything from node_modules during router introspection.
-      // This keeps SSR evaluation from pulling in problematic CJS/Esm interop (e.g. devextreme).
-      if (fsPath.includes(`${path.sep}node_modules${path.sep}`) || fsPath.includes("/node_modules/"))
-        throw new Error(`[vue-pom-generator][router-introspection] Unsupported node_modules import during router introspection: ${cleanId}`);
-
-      const parsed = path.parse(fsPath);
-
-      // Only `.ts/.tsx` (router code) and `.vue` (stubs) are permitted.
-      if (parsed.ext !== ".vue") {
-        if (parsed.ext === ".ts" || parsed.ext === ".tsx")
-          return null;
-        throw new Error(`[vue-pom-generator][router-introspection] Unsupported module during router introspection: ${cleanId}`);
-      }
-
-      // Minimal Vue component stub. Preserve __file so downstream can infer a component name.
-      const componentName = path.basename(parsed.base, ".vue");
-      return `export default { name: ${JSON.stringify(componentName)}, __file: ${JSON.stringify(cleanId)} }`;
-    },
-  };
 }
 
 export interface RouterIntrospectionResult {
@@ -1186,109 +1048,60 @@ export async function parseRouterFileFromCwd(
 
     try {
       debugLog(`parseRouterFileFromCwd cwd=${cwd}`);
-
-      // Dynamically import Vite to keep this file Node-only and avoid bundling Vite into consumers.
-      const vite = await import("vite") as { createServer: typeof import("vite")["createServer"] };
-
-      // IMPORTANT:
-      // When vue-pom-generator is included as a plugin inside the frontend Vite config, calling
-      // Vite's `createServer()` with the default behavior will read `vite.config.ts` again.
-      // Since `vite.config.ts` imports this plugin, that can create a recursive config-load loop.
-      //
-      // We avoid that by setting `configFile: false` and providing the minimal config we need to
-      // SSR-load `src/router.ts` (mainly alias + Vue SFC plugin).
-      const server = await vite.createServer({
-        root: cwd,
-        configFile: false,
-        logLevel: "error",
-        // This server is created only to SSR-load the router module. Disable HMR/WebSocket
-        // to avoid port conflicts in dev/test environments.
-        server: { middlewareMode: true, hmr: false, ws: false },
-        appType: "custom",
-        // IMPORTANT:
-        // This internal, short-lived Vite server exists only to `ssrLoadModule()` the router entry.
-        // We close it immediately after reading routes.
-        //
-        // Vite's dependency optimizer (vite:dep-scan / optimizeDeps) runs asynchronously and can
-        // still have pending resolve requests when we call `server.close()`, which surfaces as:
-        //   "The server is being restarted or closed. Request is outdated [plugin vite:dep-scan]"
-        //
-        // Disable optimizeDeps entirely for this internal server to avoid that race.
-        optimizeDeps: {
-          disabled: true,
-        },
-        resolve: {
-          alias: {
-            "@": cwd,
-          },
-        },
-        // Important: Do NOT include @vitejs/plugin-vue here.
-        // We stub all `.vue` imports ourselves, and including the Vue plugin would attempt to parse
-        // those stubbed modules as real SFCs (and fail).
-        plugins: [createRouterIntrospectionVueStubPlugin({ routerEntryAbs: routerEntry, moduleShims })],
+      debugLog(`loadRouterModule(${routerEntry}) start`);
+      const { exports: routerExports } = await loadRouterModuleFast({
+        routerEntryAbs: routerEntry,
+        moduleShims,
       });
+      const makeRouter = routerExports.default;
+      debugLog(`loadRouterModule(${routerEntry}) done; hasDefault=${typeof makeRouter === "function"}`);
+      if (typeof makeRouter !== "function") {
+        throw new TypeError(`[vue-pom-generator] ${routerEntry} must export a default router factory function (export default makeRouter).`);
+      }
 
+      let router: Router;
       try {
-        // Use a file URL so we don't depend on platform-specific path separators.
-        // Vite can SSR-load file URLs and will treat this as an absolute module id.
-        const moduleId = pathToFileURL(routerEntry).href;
-
-        debugLog(`ssrLoadModule(${moduleId}) start`);
-        const mod = await server.ssrLoadModule(moduleId) as { default?: () => Router };
-        debugLog(`ssrLoadModule(${moduleId}) done; hasDefault=${typeof mod?.default === "function"}`);
-        const makeRouter = mod?.default;
-        if (typeof makeRouter !== "function") {
-          throw new TypeError(`[vue-pom-generator] ${routerEntry} must export a default router factory function (export default makeRouter).`);
-        }
-
-        let router: Router;
-        try {
-          router = makeRouter();
-        }
-        catch (err) {
-          throw new Error(`[vue-pom-generator] makeRouter() invocation failed: ${String(err)}`);
-        }
-        const routeNameMap = new Map<string, string>();
-        const routePathMap = new Map<string, string>();
-        const routeMetaEntries: RouterIntrospectionResult["routeMetaEntries"] = [];
-
-        for (const r of router.getRoutes()) {
-          const componentInfo = await getComponentInfoFromRouteComponent(r.components?.default, { rootDir: cwd });
-          const componentName = resolveIntrospectedComponentName(componentInfo, options.componentNaming);
-          if (!componentName)
-            continue;
-
-          if (typeof r.path === "string" && r.path.length) {
-            routePathMap.set(r.path, componentName);
-          }
-
-          if (typeof r.name === "string" && r.name.length) {
-            const key = toPascalCase(r.name);
-            routeNameMap.set(key, componentName);
-          }
-
-          const { paramKeys, queryKeys } = getRoutePropsKeys(r);
-          const paramsMeta = getRouteParamMeta(router, r, paramKeys);
-          const pathTemplate = buildRouteTemplate(router, r, paramsMeta.map((p) => p.name));
-          if (typeof pathTemplate === "string" && pathTemplate.length) {
-            routeMetaEntries.push({
-              componentName,
-              name: typeof r.name === "string" && r.name.length ? r.name : null,
-              path: r.path,
-              pathTemplate,
-              params: paramsMeta,
-              query: queryKeys,
-              ...(options.collectComponentFiles ? { componentFiles: await getRenderedComponentFiles(router, r, cwd) } : {}),
-            });
-          }
-        }
-
-        return { routeNameMap, routePathMap, routeMetaEntries };
+        router = (makeRouter as () => Router)();
       }
-      finally {
-        debugLog("closing internal vite server");
-        await server.close();
+      catch (err) {
+        throw new Error(`[vue-pom-generator] makeRouter() invocation failed: ${String(err)}`);
       }
+      const routeNameMap = new Map<string, string>();
+      const routePathMap = new Map<string, string>();
+      const routeMetaEntries: RouterIntrospectionResult["routeMetaEntries"] = [];
+
+      for (const r of router.getRoutes()) {
+        const componentInfo = await getComponentInfoFromRouteComponent(r.components?.default, { rootDir: cwd });
+        const componentName = resolveIntrospectedComponentName(componentInfo, options.componentNaming);
+        if (!componentName)
+          continue;
+
+        if (typeof r.path === "string" && r.path.length) {
+          routePathMap.set(r.path, componentName);
+        }
+
+        if (typeof r.name === "string" && r.name.length) {
+          const key = toPascalCase(r.name);
+          routeNameMap.set(key, componentName);
+        }
+
+        const { paramKeys, queryKeys } = getRoutePropsKeys(r);
+        const paramsMeta = getRouteParamMeta(router, r, paramKeys);
+        const pathTemplate = buildRouteTemplate(router, r, paramsMeta.map((p) => p.name));
+        if (typeof pathTemplate === "string" && pathTemplate.length) {
+          routeMetaEntries.push({
+            componentName,
+            name: typeof r.name === "string" && r.name.length ? r.name : null,
+            path: r.path,
+            pathTemplate,
+            params: paramsMeta,
+            query: queryKeys,
+            ...(options.collectComponentFiles ? { componentFiles: await getRenderedComponentFiles(router, r, cwd) } : {}),
+          });
+        }
+      }
+
+      return { routeNameMap, routePathMap, routeMetaEntries };
     }
     finally {
       restoreDomShim();
