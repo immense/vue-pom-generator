@@ -845,6 +845,40 @@ describe("parseRouterFileFromCwd", () => {
     }
   }, 120_000);
 
+  it("compiles TSX router modules that contain JSX", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-tsx-jsx-"));
+
+    try {
+      ensureTempNodeModules(tempRoot);
+      writeFile(path.join(tempRoot, "UsersView.vue"), readFixture("StubView.vue"));
+      writeTypeScriptFile(path.join(tempRoot, "labels.tsx"), [
+        "export const routeName = 'users';",
+        "export function RouteIcon() { return <span />; }",
+        "",
+      ]);
+
+      const routerEntry = path.join(tempRoot, "router.ts");
+      writeTypeScriptFile(routerEntry, [
+        "import { createMemoryHistory, createRouter } from 'vue-router';",
+        "import UsersView from './UsersView.vue';",
+        "import { routeName } from './labels';",
+        "",
+        "export default function makeRouter() {",
+        "  return createRouter({",
+        "    history: createMemoryHistory(),",
+        "    routes: [{ path: '/users', name: routeName, component: UsersView }],",
+        "  });",
+        "}",
+        "",
+      ]);
+
+      const result = await parseRouterFileFromCwd(routerEntry);
+      expect(result.routeNameMap.get("Users")).toBe("UsersView");
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("reports the JSON file path when a router JSON import is malformed", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-router-malformed-json-"));
 

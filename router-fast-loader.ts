@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { ts } from "ts-morph";
 import type { Expression, Node, SourceFile } from "typescript";
 
+import { ignoreErrorCodes } from "./plugin/fs-utils";
 import { toPosixSlashes } from "./plugin/path-utils";
 import type { RouterModuleShimExports, RouterModuleShimPrimitive } from "./plugin/types";
 
@@ -122,11 +123,6 @@ function normalizeModuleResolutionKey(value: string): string {
   // Module specifiers remain posix-normalized and case-sensitive; unlike filesystem
   // lookup keys, they must not resolve against cwd or fold case on Windows.
   return path.posix.normalize(toPosixSlashes(value));
-}
-
-function isMissingPathError(error: object): boolean {
-  const code = Reflect.get(error, "code");
-  return code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR";
 }
 
 function createNonCodeModule(): ModuleNamespace {
@@ -245,7 +241,7 @@ function transpileModuleSource(source: string, filePath: string): string {
       target: ts.ScriptTarget.ES2022,
       esModuleInterop: true,
       allowJs: true,
-      jsx: ts.JsxEmit.Preserve,
+      jsx: ts.JsxEmit.React,
       experimentalDecorators: true,
       useDefineForClassFields: false,
       sourceMap: false,
@@ -417,7 +413,7 @@ function createFastRouterModuleLoader(options: FastRouterLoaderOptions) {
         };
       }
       catch (error) {
-        if (error && typeof error === "object" && isMissingPathError(error))
+        if (ignoreErrorCodes(error && typeof error === "object" ? error : undefined, "ENOENT", "ENOTDIR", "EISDIR"))
           continue;
         throw new Error(
           `[vue-pom-generator][router-introspection] Error while reading module ${path.resolve(candidate)}: ${String(error)}`,
