@@ -37,6 +37,7 @@ describe("createVuePomGeneratorPlugins options", () => {
     name?: string;
     configResolved?: (config: {
       root: string;
+      command?: "build" | "serve";
       logger: TestViteLogger;
       plugins?: Array<{
         name?: string;
@@ -73,6 +74,7 @@ describe("createVuePomGeneratorPlugins options", () => {
     plugins: Array<object | null | undefined | false>,
     root: string = "/project",
     resolvedPlugins?: Parameters<NonNullable<ConfigPlugin["configResolved"]>>[0]["plugins"],
+    command?: "build" | "serve",
   ) => {
     const configPlugin = plugins
       .map((p) => {
@@ -93,6 +95,7 @@ describe("createVuePomGeneratorPlugins options", () => {
 
     await configPlugin.configResolved({
       root,
+      command,
       logger,
       plugins: resolvedPlugins,
     });
@@ -141,8 +144,8 @@ describe("createVuePomGeneratorPlugins options", () => {
   it("keeps runtime plugins when generation is disabled", () => {
     const plugins = createVuePomGeneratorPlugins({ generation: false });
 
-    // Config, metadata collector, Vue, virtual modules, and annotator runtime plugins.
-    expect(plugins.length).toBe(6);
+    // Config, Vue, virtual modules, and annotator runtime plugins.
+    expect(plugins.length).toBe(5);
 
     const names = plugins
       .map(p => (typeof p === "object" && p && "name" in p ? (p as { name?: string }).name : undefined))
@@ -161,7 +164,7 @@ describe("createVuePomGeneratorPlugins options", () => {
       generation: false,
     });
 
-    expect(plugins).toHaveLength(5);
+    expect(plugins).toHaveLength(4);
 
     const names = plugins
       .map(p => (typeof p === "object" && p && "name" in p ? (p as { name?: string }).name : undefined))
@@ -176,7 +179,7 @@ describe("createVuePomGeneratorPlugins options", () => {
     expect(compilerOptions?.prefixIdentifiers).toBe(true);
   });
 
-  it("fills metadata from the patched vite:vue plugin in serve without the collector", async () => {
+  it("fills metadata from the patched vite:vue plugin without a separate collector", async () => {
     await withTempProject({
       "src/views/HomeView.vue": [
         "<template>",
@@ -194,10 +197,9 @@ describe("createVuePomGeneratorPlugins options", () => {
       const collector = plugins.find((plugin) => {
         return typeof plugin === "object" && !!plugin && "name" in plugin
           && plugin.name === "vue-pom-generator-metadata-collector";
-      }) as { apply?: string } | undefined;
+      });
 
-      // The collector is build-only, so serve relies on the patched runtime transform.
-      expect(collector?.apply).toBe("build");
+      expect(collector).toBeUndefined();
 
       const viteVuePlugin: StubVuePlugin = {
         name: "vite:vue",
@@ -230,6 +232,147 @@ describe("createVuePomGeneratorPlugins options", () => {
 
       expect(compiled.errors).toHaveLength(0);
       expect(compiled.code).toMatch(/data-testid":\s*"[^"]+"/);
+    });
+  });
+
+  it("resolves component paths once per file across repeated template compilations", async () => {
+    await withTempProject({
+      "src/views/HomeView.vue": [
+        "<template>",
+        "  <section>",
+        "    <button @click=\"save\">Save</button>",
+        "    <button @click=\"cancel\">Cancel</button>",
+        "  </section>",
+        "</template>",
+      ].join("\n"),
+    }, async (projectRoot) => {
+      const plugins = createVuePomGeneratorPlugins({
+        vuePluginOwnership: "external",
+        generation: false,
+      });
+      const viteVuePlugin: StubVuePlugin = {
+        name: "vite:vue",
+        api: {
+          options: {
+            template: { compilerOptions: { expressionPlugins: ["typescript"] } },
+          },
+        },
+      };
+      await runConfigResolved(plugins, projectRoot, [viteVuePlugin]);
+
+      const transforms = viteVuePlugin.api.options.template.compilerOptions.nodeTransforms as NodeTransform[];
+      const { parse, compileTemplate } = await import("@vue/compiler-sfc");
+      const filename = toPosixSlashes(path.join(projectRoot, "src", "views", "HomeView.vue"));
+      const source = fs.readFileSync(path.join(projectRoot, "src", "views", "HomeView.vue"), "utf8");
+      const { descriptor } = parse(source, { filename });
+      const compile = () => compileTemplate({
+        id: filename,
+        filename,
+        source: descriptor.template?.content ?? "",
+        compilerOptions: {
+          prefixIdentifiers: true,
+          nodeTransforms: transforms,
+        },
+      });
+
+      expect(compile().errors).toHaveLength(0);
+
+      const realpathSpy = vi.spyOn(fs, "realpathSync");
+      try {
+        expect(compile().errors).toHaveLength(0);
+        expect(realpathSpy).not.toHaveBeenCalled();
+      }
+      finally {
+        realpathSpy.mockRestore();
+      }
+    });
+  });
+
+  it("resets build caches at buildStart so watch rebuilds re-read changed components and wrappers", async () => {
+    await withTempProject({
+      "src/views/HomeView.vue": "<template><ImmyButton @click=\"save\">Save</ImmyButton></template>",
+      "src/components/ImmyButton.vue": "<template><button v-bind=\"$attrs\"><slot /></button></template>",
+    }, async (projectRoot) => {
+      const plugins = createVuePomGeneratorPlugins({
+        vuePluginOwnership: "external",
+        generation: false,
+      });
+      const viteVuePlugin: StubVuePlugin = {
+        name: "vite:vue",
+        api: {
+          options: {
+            template: { compilerOptions: { expressionPlugins: ["typescript"] } },
+          },
+        },
+      };
+      await runConfigResolved(plugins, projectRoot, [viteVuePlugin], "build");
+
+      const configPlugin = plugins.find((plugin) => {
+        return typeof plugin === "object" && !!plugin && "name" in plugin
+          && plugin.name === "vue-pom-generator-config";
+      }) as { buildStart?: () => void } | undefined;
+      if (!configPlugin?.buildStart) {
+        throw new Error("config plugin buildStart not found");
+      }
+
+      const transforms = viteVuePlugin.api.options.template.compilerOptions.nodeTransforms as NodeTransform[];
+      const { parse, compileTemplate } = await import("@vue/compiler-sfc");
+      const filename = toPosixSlashes(path.join(projectRoot, "src", "views", "HomeView.vue"));
+      const wrapperPath = path.join(projectRoot, "src", "components", "ImmyButton.vue");
+      const source = fs.readFileSync(filename, "utf8");
+      const { descriptor } = parse(source, { filename });
+      const compile = () => compileTemplate({
+        id: filename,
+        filename,
+        source: descriptor.template?.content ?? "",
+        compilerOptions: {
+          prefixIdentifiers: true,
+          nodeTransforms: transforms,
+        },
+      });
+
+      const realpath = fs.realpathSync.bind(fs);
+      let retarget = false;
+      const realpathSpy = vi.spyOn(fs, "realpathSync").mockImplementation((p) => {
+        if (retarget && path.resolve(String(p)) === path.resolve(filename)) {
+          return path.join(projectRoot, "src", "views", "OtherView.vue");
+        }
+        return realpath(p);
+      });
+      const readSpy = vi.spyOn(fs, "readFileSync");
+      const wrapperReads = () => readSpy.mock.calls
+        .filter(([file]) => typeof file === "string" && path.resolve(file) === path.resolve(wrapperPath))
+        .length;
+
+      try {
+        const first = compile();
+        expect(first.errors).toHaveLength(0);
+        expect(first.code).toContain("HomeView");
+        expect(first.code).toContain("button");
+        const readsAfterFirst = wrapperReads();
+        expect(readsAfterFirst).toBeGreaterThan(0);
+
+        fs.writeFileSync(wrapperPath, "<template><a v-bind=\"$attrs\" href=\"/somewhere\"><slot /></a></template>");
+        retarget = true;
+
+        const stale = compile();
+        expect(stale.code).toContain("HomeView");
+        expect(stale.code).not.toContain("OtherView");
+        expect(wrapperReads()).toBe(readsAfterFirst);
+
+        configPlugin.buildStart();
+
+        const fresh = compile();
+        expect(fresh.errors).toHaveLength(0);
+        expect(fresh.code).toContain("OtherView");
+        expect(fresh.code).not.toContain("HomeView");
+        expect(fresh.code).toContain("link");
+        expect(wrapperReads()).toBeGreaterThan(readsAfterFirst);
+      }
+      finally {
+        realpathSpy.mockRestore();
+        readSpy.mockRestore();
+      }
     });
   });
 

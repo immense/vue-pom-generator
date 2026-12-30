@@ -58,6 +58,7 @@ export function makeDevPlugin(
     }),
     getResolvedRouterEntry: () => undefined,
     awaitInitialGeneration: true,
+    resetVuePluginCaches: () => {},
     loggerRef: {
       current: {
         info() {},

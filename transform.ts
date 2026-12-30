@@ -18,7 +18,7 @@ import { createSimpleExpression, ElementTypes, NodeTypes, processExpression, isC
 import { parseExpression } from "@babel/parser"
 import { isIdentifierNode, isStringLiteralNode } from "./compiler/babel-guards";
 import path from "node:path";
-import fs from "node:fs";
+import { cachedNormalizedRealpath } from "./plugin/path-utils";
 import { TESTID_CLICK_EVENT_NAME } from "./click-instrumentation";
 import { createPomParameterSpec } from "./pom-params";
 import { createPomStringPattern } from "./pom-patterns";
@@ -646,6 +646,14 @@ function tryWrapClickDirectiveForTestEvents(
 let previousFileName = "";
 const hierarchyMap: HierarchyMap = new Map(); // key is child, value is parent
 
+function getNormalizedViewsDirAbs(viewsDirAbs: string): string {
+  return cachedNormalizedRealpath(viewsDirAbs);
+}
+
+function getNormalizedFilePath(filePath: string): string {
+  return cachedNormalizedRealpath(filePath);
+}
+
 /**
  * Cross-file key context: when a child component is rendered inside a keyed slot scope,
  * the parent records which prop receives the slot data. The child then uses that prop
@@ -673,6 +681,8 @@ export function createTestIdTransform(
     warn?: (message: string) => void;
     vueFilesPathMap?: Map<string, string>;
     wrapperSearchRoots?: string[];
+    /** Re-stat cached wrapper contracts on every lookup; builds may skip after resetting the cache. */
+    validateWrapperContractStat?: boolean;
     annotatorMetadata?: {
       sourceAttribute: string;
       getSourceRoot: () => string;
@@ -709,6 +719,7 @@ export function createTestIdTransform(
         vueFilesPathMap,
         wrapperSearchRoots,
         testIdAttribute,
+        validateCachedStat: options.validateWrapperContractStat,
       }));
     }
     return wrapperContractByTag.get(tag) ?? null;
@@ -720,23 +731,13 @@ export function createTestIdTransform(
         vueFilesPathMap,
         wrapperSearchRoots,
         testIdAttribute: POM_INSTANCE_ATTRIBUTE,
+        validateCachedStat: options.validateWrapperContractStat,
       }));
     }
     return instanceWrapperContractByTag.get(tag) ?? null;
   };
 
-  // Some projects (and dev environments) use symlinks. We want viewsDir containment checks
-  // to behave like the filesystem does (real paths), but we must not crash for virtual
-  // Vite filenames (e.g. /@fs/...) or any non-existent paths.
-  const safeRealpath = (p: string) => {
-    try {
-      return fs.existsSync(p) ? fs.realpathSync(p) : p;
-    } catch {
-      return p;
-    }
-  };
-
-  const normalizedViewsDirAbs = path.normalize(safeRealpath(path.resolve(viewsDirAbs)));
+  const normalizedViewsDirAbs = getNormalizedViewsDirAbs(viewsDirAbs);
 
   // When `prefixIdentifiers` is enabled (e.g. the runtime Vue plugin pass), the Vue
   // compiler transforms directive expressions (e.g. :data-testid="`foo-${bar}`") into
@@ -937,9 +938,7 @@ export function createTestIdTransform(
     // only treats '/' as a separator. If we don't normalize separators first, we can end
     // up treating the entire absolute path as the "basename" and generating invalid
     // identifiers like `export class C:\\Users\\...`.
-    const normalizeFilePath = (filePath: string) => path.normalize(safeRealpath(path.resolve(filePath)));
-
-    const normalizedFilePath = normalizeFilePath(context.filename);
+    const normalizedFilePath = getNormalizedFilePath(context.filename);
     const parentComponentName = componentName;
 
     const dependencies = (() => {

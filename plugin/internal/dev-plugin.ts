@@ -52,6 +52,7 @@ interface DevProcessorOptions {
 
   /** Block `configureServer` until the initial scan and generation finish. */
   awaitInitialGeneration?: boolean;
+  resetVuePluginCaches: () => void;
 }
 
 export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOption {
@@ -74,7 +75,13 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
     getResolvedRouterEntry,
     loggerRef,
     awaitInitialGeneration = false,
+    resetVuePluginCaches,
   } = options;
+
+  const resetCaches = () => {
+    resetWrapperContractCaches();
+    resetVuePluginCaches();
+  };
   const {
     outDir,
     emitLanguages,
@@ -450,7 +457,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
       const fullRebuildSnapshotFromFilesystem = async (logLabel: string) => {
         const t0 = performance.now();
         // Directory contents drive wrapper path resolution; a fresh scan cannot trust per-file lookups.
-        resetWrapperContractCaches();
+        resetCaches();
         const nextHierarchy = new Map<string, IComponentDependencies>();
         const nextVuePathMap = new Map<string, string>();
         filePathToComponentName.clear();
@@ -784,7 +791,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
         void (async () => {
           await initialBuildSettled;
           // A new file can satisfy a lookup that previously resolved to nothing.
-          resetWrapperContractCaches();
+          resetCaches();
           // Nuxt routes are derived from page files, so a new page changes them.
           if (routerType === "nuxt")
             markRouteMetaStale();
@@ -809,7 +816,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
         void (async () => {
           await initialBuildSettled;
-          resetWrapperContractCaches();
+          resetCaches();
           if (routerType === "nuxt")
             markRouteMetaStale();
           const absolutePath = resolveSourcePath(p);
