@@ -10,9 +10,10 @@ import type { ElementMetadata } from "../../metadata-collector";
 import { introspectRouterForPlugins } from "./route-introspection";
 import type { IComponentDependencies, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
+import { walkVueFiles } from "../fs-utils";
 import type { IncludeFilePredicate } from "../types";
 import type { VuePomGeneratorLogger } from "../logger";
-import { resolveComponentNameFromPath, safeRealpath } from "../path-utils";
+import { normalizePathKey, resolveComponentNameFromPath, safeRealpath } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 
 interface BuildProcessorOptions {
@@ -142,39 +143,28 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
    * dev-server behavior (which does its own filesystem walk).
    */
   const supplementHierarchyFromFilesystem = async () => {
-    const walkFilesRecursive = (rootDir: string): string[] => {
-      const out: string[] = [];
-      const stack: string[] = [rootDir];
-      while (stack.length) {
-        const dir = stack.pop();
-        if (!dir) continue;
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const ent of entries) {
-          if (ent.isDirectory()) {
-            if (ent.name === "node_modules" || ent.name === ".git" || ent.name === "dist")
-              continue;
-            stack.push(path.join(dir, ent.name));
-            continue;
-          }
-          if (ent.isFile() && ent.name.endsWith(".vue")) {
-            out.push(path.join(dir, ent.name));
-          }
-        }
-      }
-      return out;
-    };
+    const knownVueFileComponents = new Map<string, string>();
+    for (const [componentName, filePath] of vueFilesPathMap.entries())
+      knownVueFileComponents.set(normalizePathKey(filePath), componentName);
 
     let supplemented = 0;
     let sourceDirectories = 0;
     for (const dir of getSourceDirs()) {
       const absDir = path.resolve(projectRootRef.current, dir);
-      if (!fs.existsSync(absDir))
+      const walkedRoot = options.includeFile ? safeRealpath(absDir) : absDir;
+      const files = await walkVueFiles(walkedRoot);
+      if (!files)
         continue;
       sourceDirectories++;
 
-      for (const filePath of walkFilesRecursive(options.includeFile ? safeRealpath(absDir) : absDir)) {
+      for (const filePath of files) {
         const absolutePath = path.resolve(filePath);
         if (options.includeFile && !options.includeFile(absolutePath))
+          continue;
+        // Skip components already processed by the build transform pipeline without
+        // resolving their canonical names through the filesystem again.
+        const knownComponentName = knownVueFileComponents.get(normalizePathKey(absolutePath));
+        if (knownComponentName !== undefined && componentHierarchyMap.has(knownComponentName))
           continue;
         const componentName = resolveComponentNameFromPath({
           filename: absolutePath,
@@ -184,11 +174,10 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
           extraRoots: [process.cwd()],
         });
 
-        // Skip components already processed by the build transform pipeline.
         if (componentHierarchyMap.has(componentName))
           continue;
 
-        await collectSource(fs.readFileSync(absolutePath, "utf8"), absolutePath);
+        await collectSource(await fs.promises.readFile(absolutePath, "utf8"), absolutePath);
 
         supplemented++;
       }

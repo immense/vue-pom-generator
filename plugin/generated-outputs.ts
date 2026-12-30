@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import type { Dirent } from "node:fs";
 import path from "node:path";
+
+import { ignoreErrorCodes, readDirectoryIfExists } from "./fs-utils";
+import { normalizePathKey } from "./path-utils";
 
 export interface GeneratedFileOutput {
   filePath: string;
@@ -18,11 +22,35 @@ function hash(content: string): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
-function readManifest(filePath: string): OutputManifest {
-  if (!fs.existsSync(filePath)) {
-    return { version: 1, files: {} };
+const ioConcurrency = 32;
+
+interface PendingOutputWrite {
+  filePath: string;
+  content: string;
+}
+
+async function lstatIfExists(filePath: string) {
+  try {
+    return await fs.promises.lstat(filePath);
   }
-  const value = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<OutputManifest> | null;
+  catch (error) {
+    if (ignoreErrorCodes(error && typeof error === "object" ? error : undefined, "ENOENT"))
+      return undefined;
+    throw error;
+  }
+}
+
+async function readManifest(filePath: string): Promise<OutputManifest> {
+  let raw: string;
+  try {
+    raw = await fs.promises.readFile(filePath, "utf8");
+  }
+  catch (error) {
+    if (ignoreErrorCodes(error && typeof error === "object" ? error : undefined, "ENOENT"))
+      return { version: 1, files: {} };
+    throw error;
+  }
+  const value = JSON.parse(raw) as Partial<OutputManifest> | null;
   if (!value || typeof value !== "object" || !("version" in value) || value.version !== 1
     || !("files" in value) || !value.files || typeof value.files !== "object" || Array.isArray(value.files)) {
     throw new Error(`[vue-pom-generator] Invalid output ownership manifest: ${filePath}`);
@@ -40,14 +68,15 @@ function readManifest(filePath: string): OutputManifest {
   return value as OutputManifest;
 }
 
-function assertRegularFile(filePath: string): void {
-  const entry = fs.lstatSync(filePath, { throwIfNoEntry: false });
+async function assertRegularFile(filePath: string) {
+  const entry = await lstatIfExists(filePath);
   if (entry && !entry.isFile()) {
     throw new Error(`[vue-pom-generator] Refusing to replace or remove a non-regular output file: ${filePath}`);
   }
+  return entry;
 }
 
-function assertNoSymlinkParents(filePath: string, outDir: string, projectRoot: string): void {
+function getSymlinkCheckDirectories(filePath: string, outDir: string, projectRoot: string): string[] {
   // Check both output branches below their common ancestor. This permits sibling
   // VTU/fixture directories without following a symlink swapped into either tree.
   const relativeOutput = path.relative(projectRoot, outDir);
@@ -64,41 +93,135 @@ function assertNoSymlinkParents(filePath: string, outDir: string, projectRoot: s
     }
     ancestor = parent;
   }
-  for (const target of [path.dirname(filePath), outDir]) {
+  const directories: string[] = [];
+  for (const target of [targetDirectory, outDir]) {
     let directory = target;
     while (directory !== ancestor) {
-      if (fs.lstatSync(directory, { throwIfNoEntry: false })?.isSymbolicLink()) {
-        throw new Error(`[vue-pom-generator] Refusing to follow an output directory symlink: ${directory}`);
-      }
+      directories.push(directory);
       directory = path.dirname(directory);
     }
   }
+  return directories;
 }
 
-function writeFile(filePath: string, content: string): void {
-  // Keep mtimes and watcher state intact when the emitted bytes did not change.
-  // Compare the file itself so removed or externally modified outputs are repaired.
-  if (fs.existsSync(filePath) && fs.readFileSync(filePath, "utf8") === content) return;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(temporaryPath, content, { flag: "wx" });
-    fs.renameSync(temporaryPath, filePath);
+async function assertNoSymlinkParents(filePaths: readonly string[], outDir: string, projectRoot: string): Promise<void> {
+  const directories = new Set<string>();
+  for (const filePath of filePaths) {
+    for (const directory of getSymlinkCheckDirectories(filePath, outDir, projectRoot))
+      directories.add(directory);
   }
-  finally {
-    if (fs.existsSync(temporaryPath)) {
-      fs.unlinkSync(temporaryPath);
+  for (const directory of directories) {
+    if ((await lstatIfExists(directory))?.isSymbolicLink()) {
+      throw new Error(`[vue-pom-generator] Refusing to follow an output directory symlink: ${directory}`);
     }
   }
 }
 
+async function runWithConcurrency<T>(items: readonly T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
+  let nextIndex = 0;
+  let firstError: object | undefined;
+  const workerCount = Math.min(limit, items.length);
+  const workers: Array<Promise<void>> = [];
+  for (let workerIndex = 0; workerIndex < workerCount; workerIndex++) {
+    workers.push((async () => {
+      while (firstError === undefined) {
+        const index = nextIndex++;
+        if (index >= items.length)
+          return;
+        try {
+          await worker(items[index]);
+        }
+        catch (error) {
+          firstError = error && typeof error === "object" ? error : new Error(String(error));
+          return;
+        }
+      }
+    })());
+  }
+  await Promise.all(workers);
+  if (firstError !== undefined)
+    throw firstError;
+}
+
+async function writeFileAtomically(filePath: string, content: string): Promise<void> {
+  const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  let renamed = false;
+  try {
+    await fs.promises.writeFile(temporaryPath, content, "utf8");
+    await fs.promises.rename(temporaryPath, filePath);
+    renamed = true;
+  }
+  finally {
+    if (!renamed) {
+      // A leftover temp file is harmless; do not hide the original write or rename failure.
+      await fs.promises.rm(temporaryPath, { force: true }).catch(() => undefined);
+    }
+  }
+}
+
+async function writeFileIfChanged(filePath: string, content: string): Promise<void> {
+  // Keep mtimes and watcher state intact when the emitted bytes did not change.
+  // Compare the file itself so removed or externally modified outputs are repaired.
+  const entry = await assertRegularFile(filePath);
+  if (entry && (await fs.promises.readFile(filePath, "utf8")) === content)
+    return;
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+  await writeFileAtomically(filePath, content);
+}
+
+async function planOutputWrites(entries: ReadonlyArray<readonly [string, string]>): Promise<PendingOutputWrite[]> {
+  const pending: PendingOutputWrite[] = [];
+  const directoryCache = new Map<string, Promise<Map<string, Dirent> | null>>();
+  const getDirectoryEntries = (directory: string): Promise<Map<string, Dirent> | null> => {
+    let cached = directoryCache.get(directory);
+    if (!cached) {
+      cached = (async () => {
+        const directoryEntries = await readDirectoryIfExists(directory);
+        if (!directoryEntries)
+          return null;
+        const byName = new Map<string, Dirent>();
+        for (const entry of directoryEntries)
+          byName.set(normalizePathKey(path.join(directory, entry.name)), entry);
+        return byName;
+      })();
+      directoryCache.set(directory, cached);
+    }
+    return cached;
+  };
+
+  const resolveExistingEntry = async (filePath: string): Promise<Dirent | undefined> => {
+    const directoryEntries = await getDirectoryEntries(path.dirname(filePath));
+    const entry = directoryEntries?.get(normalizePathKey(filePath));
+    if (entry && !entry.isFile()) {
+      const isKnownNonRegular = entry.isSymbolicLink() || entry.isDirectory() || entry.isBlockDevice()
+        || entry.isCharacterDevice() || entry.isFIFO() || entry.isSocket();
+      if (isKnownNonRegular) {
+        throw new Error(`[vue-pom-generator] Refusing to replace or remove a non-regular output file: ${filePath}`);
+      }
+      const fallbackEntry = await lstatIfExists(filePath);
+      if (fallbackEntry && !fallbackEntry.isFile()) {
+        throw new Error(`[vue-pom-generator] Refusing to replace or remove a non-regular output file: ${filePath}`);
+      }
+    }
+    return entry;
+  };
+
+  await runWithConcurrency(entries, ioConcurrency, async ([filePath, content]) => {
+    const entry = await resolveExistingEntry(filePath);
+    if (entry && (await fs.promises.readFile(filePath, "utf8")) === content)
+      return;
+    pending.push({ filePath, content });
+  });
+  return pending;
+}
+
 /** Publish a complete emission, then prune only unchanged files from the previous emission. */
-export function writeGeneratedOutputs(outDir: string, files: GeneratedFileOutput[], sharedFiles: GeneratedFileOutput[], projectRoot = path.dirname(path.resolve(outDir))): void {
+export async function writeGeneratedOutputs(outDir: string, files: GeneratedFileOutput[], sharedFiles: GeneratedFileOutput[], projectRoot = path.dirname(path.resolve(outDir))): Promise<void> {
   const root = path.resolve(outDir);
   const manifestPath = path.join(root, manifestName);
-  assertNoSymlinkParents(manifestPath, root, projectRoot);
-  assertRegularFile(manifestPath);
-  const previous = readManifest(manifestPath);
+  await assertNoSymlinkParents([manifestPath], root, projectRoot);
+  await assertRegularFile(manifestPath);
+  const previous = await readManifest(manifestPath);
   const next: OutputManifest = { version: 1, files: {} };
   const contents = new Map<string, string>();
   for (const file of files) {
@@ -111,29 +234,40 @@ export function writeGeneratedOutputs(outDir: string, files: GeneratedFileOutput
     next.files[path.relative(root, absolutePath).split(path.sep).join("/")] = hash(file.content);
   }
 
+  const obsoleteCandidates = Object.entries(previous.files)
+    .map(([name, digest]) => ({ filePath: path.resolve(root, name), digest }))
+    .filter(({ filePath }) => !contents.has(filePath));
   const obsolete: string[] = [];
-  for (const [name, digest] of Object.entries(previous.files)) {
-    const absolutePath = path.resolve(root, name);
-    if (contents.has(absolutePath)) continue;
-    assertNoSymlinkParents(absolutePath, root, projectRoot);
-    assertRegularFile(absolutePath);
-    if (!fs.existsSync(absolutePath)) continue;
-    if (hash(fs.readFileSync(absolutePath, "utf8")) !== digest) {
-      throw new Error(`[vue-pom-generator] Obsolete generated file was modified; move or remove it explicitly before regenerating: ${absolutePath}`);
+  if (obsoleteCandidates.length) {
+    await assertNoSymlinkParents(obsoleteCandidates.map(candidate => candidate.filePath), root, projectRoot);
+    for (const { filePath, digest } of obsoleteCandidates) {
+      const entry = await assertRegularFile(filePath);
+      if (!entry)
+        continue;
+      if (hash(await fs.promises.readFile(filePath, "utf8")) !== digest) {
+        throw new Error(`[vue-pom-generator] Obsolete generated file was modified; move or remove it explicitly before regenerating: ${filePath}`);
+      }
+      obsolete.push(filePath);
     }
-    obsolete.push(absolutePath);
   }
   // .gitattributes has a generator-managed block, but the surrounding file belongs
   // to the consumer. Update it without claiming ownership or deleting it later.
-  for (const file of sharedFiles) {
+  for (const file of sharedFiles)
     contents.set(path.resolve(file.filePath), file.content);
+  await assertNoSymlinkParents([...contents.keys()], root, projectRoot);
+  const pendingWrites = await planOutputWrites([...contents.entries()]);
+  if (pendingWrites.length) {
+    const directories = new Set(pendingWrites.map(write => path.dirname(write.filePath)));
+    await runWithConcurrency([...directories], ioConcurrency, async (directory) => {
+      await fs.promises.mkdir(directory, { recursive: true });
+    });
+    await runWithConcurrency(pendingWrites, ioConcurrency, async ({ filePath, content }) => {
+      await writeFileAtomically(filePath, content);
+    });
   }
-  for (const filePath of contents.keys()) {
-    assertNoSymlinkParents(filePath, root, projectRoot);
-    assertRegularFile(filePath);
-  }
-  for (const [filePath, content] of contents) writeFile(filePath, content);
   // Never prune on a rendering/validation/write failure. No recursive deletion.
-  for (const filePath of obsolete) fs.unlinkSync(filePath);
-  writeFile(manifestPath, `${JSON.stringify(next, null, 2)}\n`);
+  await runWithConcurrency(obsolete, ioConcurrency, async (filePath) => {
+    await fs.promises.unlink(filePath);
+  });
+  await writeFileIfChanged(manifestPath, `${JSON.stringify(next, null, 2)}\n`);
 }

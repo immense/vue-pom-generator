@@ -25,6 +25,7 @@ import {
   loadComponentAnalysisCache,
   saveComponentAnalysisCache,
 } from "../analysis-cache";
+import { isSkippedVueWalkDirectory } from "../fs-utils";
 import { isPathWithinDir, resolveComponentNameFromPath, safeRealpath, toPosixSlashes } from "../path-utils";
 import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 import { resolveExistingIdBehavior } from "../vue-plugin";
@@ -283,7 +284,7 @@ export function createDevProcessorPlugin(options: DevProcessorOptions): PluginOp
 
           for (const ent of entries) {
             if (ent.isDirectory()) {
-              if (ent.name === "node_modules" || ent.name === ".git" || ent.name === "dist")
+              if (isSkippedVueWalkDirectory(ent.name))
                 continue;
               stack.push(path.join(dir, ent.name));
               continue;
