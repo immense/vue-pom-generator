@@ -8,7 +8,7 @@ import type { PluginOption } from "vite";
 import { buildRouteMetaByComponent, generateFiles } from "../../class-generation";
 import type { RouteMeta } from "../../class-generation";
 import type { ElementMetadata } from "../../metadata-collector";
-import { introspectRouterForPlugins } from "./route-introspection";
+import { introspectRouterForPlugins, type RouterIntrospectionRequest } from "./route-introspection";
 import type { IComponentDependencies, NativeWrappersMap, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
 import {
@@ -413,42 +413,34 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
       }
 
       const introspectionStarted = performance.now();
+      const sourceDirs = getSourceDirs();
+      const viewsDirAbs = getViewsDirAbs();
+      const routerRequest: RouterIntrospectionRequest = {
+        routerType,
+        projectRoot: projectRootRef.current,
+        pageDirs: getPageDirsAbs(),
+        routerEntry: getResolvedRouterEntry(),
+        moduleShims: routerModuleShims,
+        // The component graph needs the files each route renders, so ask for them now
+        // instead of introspecting a second time during generation.
+        collectComponentFiles: componentGraph,
+        componentNaming: {
+          projectRoot: projectRootRef.current,
+          viewsDirAbs,
+          sourceDirs,
+        },
+      };
       const routerFingerprint = generationOnly
-        ? computeRouterCacheFingerprint({
-            projectRoot: projectRootRef.current,
-            routerEntry: getResolvedRouterEntry(),
-            routerType,
-            routerModuleShims,
-            componentGraph,
-            pageDirs: getPageDirsAbs(),
-            sourceDirs: getSourceDirs(),
-            viewsDirAbs: getViewsDirAbs(),
-            componentNaming: {
-              projectRoot: projectRootRef.current,
-              viewsDirAbs: getViewsDirAbs(),
-              sourceDirs: getSourceDirs(),
-            },
-          }, message => loggerRef.current.warn(message))
+        ? computeRouterCacheFingerprint(
+            { ...routerRequest, sourceDirs, viewsDirAbs },
+            message => loggerRef.current.warn(message),
+          )
         : null;
       let result = routerFingerprint
         ? loadRouterIntrospectionCache(projectRootRef.current, routerFingerprint, loggerRef.current)
         : null;
       if (!result) {
-        result = await introspectRouterForPlugins({
-          routerType,
-          projectRoot: projectRootRef.current,
-          pageDirs: getPageDirsAbs(),
-          routerEntry: getResolvedRouterEntry(),
-          moduleShims: routerModuleShims,
-          // The component graph needs the files each route renders, so ask for them now
-          // instead of introspecting a second time during generation.
-          collectComponentFiles: componentGraph,
-          componentNaming: {
-            projectRoot: projectRootRef.current,
-            viewsDirAbs: getViewsDirAbs(),
-            sourceDirs: getSourceDirs(),
-          },
-        });
+        result = await introspectRouterForPlugins(routerRequest);
         if (routerFingerprint) {
           saveRouterIntrospectionCache(projectRootRef.current, routerFingerprint, result, loggerRef.current);
         }

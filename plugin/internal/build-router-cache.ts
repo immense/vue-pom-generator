@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type { RouterIntrospectionResult } from "../../router-introspection";
-import { isSkippedVueWalkDirectory } from "../fs-utils";
+import type { RouterIntrospectionRequest } from "./route-introspection";
+import { ignoreErrorCodes, isSkippedVueWalkDirectory } from "../fs-utils";
 import type { VuePomGeneratorLogger } from "../logger";
-import type { ResolvedGenerationSupportOptions } from "../resolved-generation-options";
 import { getCacheFileName, getCacheFilePath, readCacheFile, writeCacheFile } from "./cache-file";
 
 const CACHE_VERSION = 1;
@@ -21,20 +21,9 @@ interface RouterCacheFile {
   routeMetaEntries: RouterIntrospectionResult["routeMetaEntries"];
 }
 
-interface RouterCacheFingerprintInput {
-  projectRoot: string;
-  routerEntry: string | undefined;
-  routerType: ResolvedGenerationSupportOptions["routerType"];
-  routerModuleShims: ResolvedGenerationSupportOptions["routerModuleShims"];
-  componentGraph: boolean;
-  pageDirs: string[];
+interface RouterCacheFingerprintInput extends RouterIntrospectionRequest {
   sourceDirs: string[];
   viewsDirAbs: string;
-  componentNaming: {
-    projectRoot: string;
-    viewsDirAbs: string;
-    sourceDirs: string[];
-  };
 }
 
 const ignoredFingerprintDirectories = new Set([
@@ -49,12 +38,7 @@ const ignoredFingerprintDirectories = new Set([
   "buildUtils",
 ]);
 
-const fingerprintExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
-
-function isMissingPathError(error: Error): boolean {
-  const code = "code" in error ? String(error.code) : undefined;
-  return code === "ENOENT" || code === "ENOTDIR";
-}
+const fingerprintExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue"]);
 
 function collectFingerprintFiles(
   projectRoot: string,
@@ -78,7 +62,7 @@ function collectFingerprintFiles(
       }
       catch (error) {
         const failure = error instanceof Error ? error : new Error(String(error));
-        if (!isMissingPathError(failure)) {
+        if (!ignoreErrorCodes(failure, "ENOENT", "ENOTDIR")) {
           warn?.(`[vue-pom-generator] Could not read directory ${directory} while fingerprinting the router cache: ${failure.message}`);
         }
         continue;
@@ -118,7 +102,7 @@ function collectFingerprintFiles(
 
 type SerializedShim = string[] | Array<[string, string]>;
 
-function serializeShims(shims: RouterCacheFingerprintInput["routerModuleShims"]): Array<[string, SerializedShim]> | null {
+function serializeShims(shims: RouterIntrospectionRequest["moduleShims"]): Array<[string, SerializedShim]> | null {
   if (!shims) return null;
   return Object.keys(shims).sort().map((key): [string, SerializedShim] => {
     const shim = shims[key];
@@ -131,21 +115,19 @@ export function computeRouterCacheFingerprint(
   input: RouterCacheFingerprintInput,
   warn?: (message: string) => void,
 ): string {
+  const { moduleShims, projectRoot, routerEntry, sourceDirs, viewsDirAbs, ...requestOptions } = input;
   const payload = JSON.stringify({
     version: CACHE_VERSION,
-    projectRoot: path.resolve(input.projectRoot),
-    routerEntry: input.routerEntry ? path.resolve(input.routerEntry) : null,
-    routerType: input.routerType,
-    routerModuleShims: serializeShims(input.routerModuleShims),
-    componentGraph: input.componentGraph,
-    pageDirs: input.pageDirs,
-    sourceDirs: input.sourceDirs,
-    viewsDirAbs: input.viewsDirAbs,
-    componentNaming: input.componentNaming,
-    files: collectFingerprintFiles(input.projectRoot, [
+    ...requestOptions,
+    projectRoot: path.resolve(projectRoot),
+    routerEntry: routerEntry ? path.resolve(routerEntry) : null,
+    moduleShims: serializeShims(moduleShims),
+    sourceDirs,
+    viewsDirAbs,
+    files: collectFingerprintFiles(projectRoot, [
       ...input.pageDirs,
-      ...input.sourceDirs.map(dir => path.resolve(input.projectRoot, dir)),
-      path.resolve(input.viewsDirAbs),
+      ...sourceDirs.map(dir => path.resolve(projectRoot, dir)),
+      path.resolve(viewsDirAbs),
     ], warn),
   });
   return crypto.createHash("sha256").update(payload).digest("hex");
@@ -181,6 +163,10 @@ export function loadRouterIntrospectionCache(
   }
   if (path.resolve(parsed.projectRoot) !== path.resolve(projectRoot)) {
     logger.warn(`[vue-pom-generator] Ignoring router introspection cache at ${cachePath} because it was written for a different project root.`);
+    return null;
+  }
+  if (typeof parsed.fingerprint !== "string") {
+    logger.warn(`[vue-pom-generator] Ignoring router introspection cache at ${cachePath} because its fingerprint field is missing or malformed.`);
     return null;
   }
   if (parsed.fingerprint !== fingerprint) return null;

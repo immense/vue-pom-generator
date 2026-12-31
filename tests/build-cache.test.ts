@@ -113,8 +113,8 @@ describe("router introspection cache", () => {
     projectRoot,
     routerEntry: path.join(projectRoot, "src/router.ts"),
     routerType: "vue-router" as const,
-    routerModuleShims: undefined,
-    componentGraph: false,
+    moduleShims: undefined,
+    collectComponentFiles: false,
     pageDirs: [path.join(projectRoot, "src/views")],
     sourceDirs: ["src/views", "src/components"],
     viewsDirAbs: path.join(projectRoot, "src/views"),
@@ -177,6 +177,23 @@ describe("router introspection cache", () => {
       const logger = createLogger();
       expect(loadRouterIntrospectionCache(projectRoot, fingerprint, logger)).toBeNull();
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("format is not recognised"));
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("changes fingerprint when a .vue page is added to a page directory", () => {
+    const projectRoot = makeTempRoot("vue-pom-build-cache-");
+    try {
+      fs.mkdirSync(path.join(projectRoot, "src"), { recursive: true });
+      fs.writeFileSync(path.join(projectRoot, "src/router.ts"), "export const routes = [];\n");
+      const initial = computeRouterCacheFingerprint(routerInput(projectRoot));
+
+      fs.mkdirSync(path.join(projectRoot, "src/views"), { recursive: true });
+      fs.writeFileSync(path.join(projectRoot, "src/views/NewPage.vue"), "<template><div /></template>\n");
+
+      expect(computeRouterCacheFingerprint(routerInput(projectRoot))).not.toBe(initial);
     }
     finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
