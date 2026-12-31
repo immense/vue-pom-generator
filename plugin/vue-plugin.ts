@@ -14,7 +14,7 @@ import { findDataTestIdProp, tryCreateElementMetadata } from "../compiler-metada
 import { buildPomManifest } from "../manifest-generator";
 import type { ElementMetadata } from "../metadata-collector";
 import { createTestIdTransform } from "../transform";
-import type { CrossFileKeyRegistry } from "../transform";
+import type { CrossFileKeyBinding, CrossFileKeyRegistry } from "../transform";
 import type { IComponentDependencies, NativeWrappersMap } from "../utils";
 
 import type { VuePomGeneratorLogger } from "./logger";
@@ -136,7 +136,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
   internalVuePlugin: PluginOption;
   nuxtVueBridgePlugin: PluginOption;
   templateCompilerOptions: Record<string, unknown>;
-  collectSource: (code: string, filename: string) => Promise<void>;
+  collectSource: (code: string, filename: string) => Promise<CrossFileKeyBinding[]>;
   resetCaches: () => void;
 } {
   const {
@@ -240,7 +240,11 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
     runtimeTransformByFilename.clear();
   };
 
-  const getNodeTransforms = (filename: string, componentNameOverride?: string) => {
+  const getNodeTransforms = (
+    filename: string,
+    componentNameOverride?: string,
+    onCrossFileKeyBinding?: (childComponentName: string, propName: string) => void,
+  ) => {
     // Strip any Vite/Nuxt query parameters (e.g. ?vue&type=template)
     const cleanPath = stripQuery(filename);
     const viewsDirAbs = getViewsDirAbs();
@@ -276,6 +280,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
                   validateWrapperContractStat: shouldValidateWrapperContractStat(),
                   annotatorMetadata,
                   crossFileKeyRegistry,
+                  onCrossFileKeyBinding,
                   optionKeyAttribute,
                 },
               ),
@@ -343,6 +348,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
                 validateWrapperContractStat: shouldValidateWrapperContractStat(),
                 annotatorMetadata,
                 crossFileKeyRegistry,
+                onCrossFileKeyBinding,
                 optionKeyAttribute,
               },
             );
@@ -393,7 +399,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
     ],
   };
 
-  const collectSource = async (code: string, rawPath: string): Promise<void> => {
+  const collectSource = async (code: string, rawPath: string): Promise<CrossFileKeyBinding[]> => {
     // The two collection passes hand us different separator forms of the same
     // file (native paths from the filesystem walk, posix module ids from Vite).
     // Canonicalize to posix once so naming, metadata, and generated manifests
@@ -404,6 +410,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
     // whose NAME contains a backslash still matches its configured root.
     const cleanPath = toPosixSlashes(stripQuery(rawPath));
     const componentName = getComponentNameFromPath(cleanPath);
+    const crossFileKeyBindings = new Map<string, string>();
     loggerRef.current.debug(`Collecting metadata for ${cleanPath} (component: ${componentName})`);
 
     const compilerSfc = await import("@vue/compiler-sfc");
@@ -440,13 +447,16 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
           inline: !!descriptor.scriptSetup,
           bindingMetadata: script?.bindings,
           expressionPlugins: mergedExpressionPlugins,
-          nodeTransforms: getNodeTransforms(cleanPath, componentName),
+          nodeTransforms: getNodeTransforms(cleanPath, componentName, (childComponentName, propName) => {
+            crossFileKeyBindings.set(childComponentName, propName);
+          }),
         },
       });
       if (compiled.errors.length) {
         throw new Error(`[vue-pom-generator] Cannot compile ${cleanPath}: ${compiled.errors.map(String).join("\n")}`);
       }
       loggerRef.current.debug(`Metadata collected for ${cleanPath}`);
+      return [...crossFileKeyBindings.entries()];
     }
     else {
       vueFilesPathMap.set(componentName, cleanPath);
@@ -459,6 +469,7 @@ export function createVuePluginWithTestIds(options: InternalFactoryOptions): {
         isView: false,
         methodsContent: "",
       });
+      return [];
     }
   };
 

@@ -68,6 +68,7 @@ describe("build component analysis cache", () => {
           size: 123,
           dependencies: createComponentDependencies(pagePath),
           elementMetadata: new Map([["Page-Save-button", { testId: "Page-Save-button", tag: "button", tagType: 1 }]]),
+          crossFileKeyBindings: [["ChildPanel", "subject"] as [string, string]],
         }],
         [skippedPath, {
           componentName: "Skipped",
@@ -75,6 +76,7 @@ describe("build component analysis cache", () => {
           size: 45,
           dependencies: null,
           elementMetadata: null,
+          crossFileKeyBindings: [],
         }],
       ]);
 
@@ -84,6 +86,7 @@ describe("build component analysis cache", () => {
       expect(warn).not.toHaveBeenCalled();
       expect(loaded?.size).toBe(2);
       expect(loaded?.get(pagePath)?.dependencies?.childrenComponentSet).toEqual(new Set(["ChildOne", "ChildTwo"]));
+      expect(loaded?.get(pagePath)?.crossFileKeyBindings).toEqual([["ChildPanel", "subject"]]);
       expect(loaded?.get(skippedPath)?.dependencies).toBeNull();
     }
     finally {

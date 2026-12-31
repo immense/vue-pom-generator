@@ -19,6 +19,7 @@ export interface CachedBuildComponentAnalysis {
   size: number;
   dependencies: IComponentDependencies | null;
   elementMetadata: Map<string, ElementMetadata> | null;
+  crossFileKeyBindings: Array<[string, string]>;
 }
 
 interface CacheFile {
@@ -28,7 +29,7 @@ interface CacheFile {
   entries: Array<[string, CachedBuildComponentAnalysis]>;
 }
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const cacheFileName = getCacheFileName("build-component-analysis", CACHE_VERSION);
 const cacheLabel = "build component analysis cache";
 
@@ -49,6 +50,18 @@ function describeInvalidAnalysis(analysis: CachedBuildComponentAnalysis | undefi
   if (typeof analysis.size !== "number") return "its size is not a number";
   if (analysis.elementMetadata !== null && !(analysis.elementMetadata instanceof Map))
     return "its elementMetadata is not a map";
+  if (!Array.isArray(analysis.crossFileKeyBindings))
+    return "its crossFileKeyBindings is not an array";
+  for (const binding of analysis.crossFileKeyBindings) {
+    if (
+      !Array.isArray(binding)
+      || binding.length !== 2
+      || typeof binding[0] !== "string"
+      || typeof binding[1] !== "string"
+    ) {
+      return "its crossFileKeyBindings contains an invalid entry";
+    }
+  }
   if (analysis.dependencies === null) return null;
   if (!analysis.dependencies) return "it has no dependencies";
   if (typeof analysis.dependencies.filePath !== "string") return "its dependencies.filePath is not a string";

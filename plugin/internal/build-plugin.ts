@@ -8,6 +8,7 @@ import type { PluginOption } from "vite";
 import { buildRouteMetaByComponent, generateFiles } from "../../class-generation";
 import type { RouteMeta } from "../../class-generation";
 import type { ElementMetadata } from "../../metadata-collector";
+import type { CrossFileKeyBinding, CrossFileKeyRegistry } from "../../transform";
 import { introspectRouterForPlugins, type RouterIntrospectionRequest } from "./route-introspection";
 import type { IComponentDependencies, NativeWrappersMap, RouterIntrospectionResult } from "../../utils";
 import { setResolveToComponentNameFn, setRouteNameToComponentNameMap, toPascalCase } from "../../utils";
@@ -34,6 +35,7 @@ interface BuildProcessorOptions {
   componentHierarchyMap: Map<string, IComponentDependencies>;
   elementMetadata: Map<string, Map<string, ElementMetadata>>;
   vueFilesPathMap: Map<string, string>;
+  crossFileKeyRegistry: CrossFileKeyRegistry;
   nativeWrappers: NativeWrappersMap;
   optionKeyAttribute: Record<string, string>;
   skipTestIdGenerationInsideComponents: string[];
@@ -48,7 +50,7 @@ interface BuildProcessorOptions {
   normalizedBasePagePath: string;
   generation: ResolvedGenerationSupportOptions;
   projectRootRef: { current: string };
-  collectSource: (code: string, filename: string) => Promise<void>;
+  collectSource: (code: string, filename: string) => Promise<CrossFileKeyBinding[]>;
   generationOnly: boolean;
   getResolvedRouterEntry: () => string | undefined;
 
@@ -92,11 +94,23 @@ function isLessRich(candidate: HierarchyGenerationMetrics, previous: HierarchyGe
   return candidate.entryCount < previous.entryCount;
 }
 
+function areCrossFileKeyBindingsEqual(
+  left: CrossFileKeyBinding[],
+  right: CrossFileKeyBinding[],
+): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  const rightByName = new Map(right);
+  return left.every(([childComponentName, propName]) => rightByName.get(childComponentName) === propName);
+}
+
 export function createBuildProcessorPlugin(options: BuildProcessorOptions): PluginOption {
   const {
     componentHierarchyMap,
     elementMetadata,
     vueFilesPathMap,
+    crossFileKeyRegistry,
     nativeWrappers,
     optionKeyAttribute,
     skipTestIdGenerationInsideComponents,
@@ -276,6 +290,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
       const cached = loadBuildComponentAnalysisCache(cachePath, projectRootRef.current, cacheFingerprint, warnCache);
       let pendingCandidates = candidates;
       let nextCache = new Map<string, CachedBuildComponentAnalysis>();
+      let incrementalAffected: Set<string> | null = null;
 
       if (cached && cached.size === candidates.length && candidates.every(candidate => cached.has(candidate.absolutePath))) {
         const staleComponents = new Set<string>();
@@ -346,22 +361,73 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
           }
           pendingCandidates = candidates.filter(candidate => affected.has(candidate.componentName));
           nextCache = new Map(cached);
+          incrementalAffected = affected;
         }
       }
 
-      for (const candidate of pendingCandidates) {
+      const compileCandidate = async (candidate: SourceCandidate) => {
+        const previousBindings = nextCache.get(candidate.absolutePath)?.crossFileKeyBindings ?? [];
         componentHierarchyMap.delete(candidate.componentName);
         vueFilesPathMap.delete(candidate.componentName);
         elementMetadata.delete(candidate.componentName);
-        await collectSource(await fs.promises.readFile(candidate.absolutePath, "utf8"), candidate.absolutePath);
+        const crossFileKeyBindings = await collectSource(
+          await fs.promises.readFile(candidate.absolutePath, "utf8"),
+          candidate.absolutePath,
+        );
         nextCache.set(candidate.absolutePath, {
           componentName: candidate.componentName,
           mtimeMs: candidate.mtimeMs,
           size: candidate.size,
           dependencies: componentHierarchyMap.get(candidate.componentName) ?? null,
           elementMetadata: elementMetadata.get(candidate.componentName) ?? null,
+          crossFileKeyBindings,
         });
         compiledCount++;
+        return { previousBindings, crossFileKeyBindings };
+      };
+
+      if (pendingCandidates.length > 0) {
+        crossFileKeyRegistry.clear();
+      }
+
+      if (incrementalAffected) {
+        const affected = incrementalAffected;
+        const candidateIndexByName = new Map(candidates.map((candidate, index) => [candidate.componentName, index]));
+        for (const [index, candidate] of candidates.entries()) {
+          if (!affected.has(candidate.componentName)) {
+            const entry = nextCache.get(candidate.absolutePath);
+            if (entry) {
+              for (const [childComponentName, propName] of entry.crossFileKeyBindings)
+                crossFileKeyRegistry.set(childComponentName, propName);
+            }
+            continue;
+          }
+
+          const { previousBindings, crossFileKeyBindings } = await compileCandidate(candidate);
+          if (areCrossFileKeyBindingsEqual(previousBindings, crossFileKeyBindings))
+            continue;
+
+          const changedChildren = new Set([
+            ...previousBindings.map(([childComponentName]) => childComponentName),
+            ...crossFileKeyBindings.map(([childComponentName]) => childComponentName),
+          ]);
+          for (const childComponentName of changedChildren) {
+            if (affected.has(childComponentName))
+              continue;
+            const childIndex = candidateIndexByName.get(childComponentName);
+            if (childIndex === undefined || childIndex <= index)
+              continue;
+            affected.add(childComponentName);
+            componentHierarchyMap.delete(childComponentName);
+            vueFilesPathMap.delete(childComponentName);
+            elementMetadata.delete(childComponentName);
+          }
+        }
+      }
+      else {
+        for (const candidate of pendingCandidates) {
+          await compileCandidate(candidate);
+        }
       }
 
       if (pendingCandidates.length > 0) {
