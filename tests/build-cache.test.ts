@@ -1,12 +1,10 @@
 // @vitest-environment node
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import v8 from "node:v8";
 
 import { describe, expect, it, vi } from "vitest";
 
-import type { IComponentDependencies } from "../utils";
 import {
   getBuildComponentAnalysisCachePath,
   loadBuildComponentAnalysisCache,
@@ -19,10 +17,8 @@ import {
   saveRouterIntrospectionCache,
 } from "../plugin/internal/build-router-cache";
 import type { VuePomGeneratorLogger } from "../plugin/logger";
-
-function createTempRoot(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "vue-pom-build-cache-"));
-}
+import { createComponentDependencies } from "./helpers/component-dependencies";
+import { makeTempRoot } from "./helpers/tmp-project";
 
 function createLogger(): VuePomGeneratorLogger {
   return {
@@ -32,20 +28,9 @@ function createLogger(): VuePomGeneratorLogger {
   };
 }
 
-function createDependencies(filePath: string): IComponentDependencies {
-  return {
-    filePath,
-    childrenComponentSet: new Set(["Child"]),
-    usedComponentSet: new Set(["Child"]),
-    dataTestIdSet: new Set(),
-    methodsContent: "",
-    isView: false,
-  };
-}
-
 describe("build render cache", () => {
   it("reuses rendered content across processes and invalidates changed inputs", () => {
-    const projectRoot = createTempRoot();
+    const projectRoot = makeTempRoot("vue-pom-build-cache-");
     try {
       const logger = createLogger();
       const first = openBuildRenderCache(projectRoot, logger);
@@ -70,7 +55,7 @@ describe("build render cache", () => {
 
 describe("build component analysis cache", () => {
   it("round-trips dependency maps and negative entries for skipped files", () => {
-    const projectRoot = createTempRoot();
+    const projectRoot = makeTempRoot("vue-pom-build-cache-");
     try {
       const cachePath = getBuildComponentAnalysisCachePath(projectRoot);
       const pagePath = path.join(projectRoot, "src/views/Page.vue");
@@ -81,7 +66,7 @@ describe("build component analysis cache", () => {
           componentName: "Page",
           mtimeMs: 1000,
           size: 123,
-          dependencies: createDependencies(pagePath),
+          dependencies: createComponentDependencies(pagePath),
           elementMetadata: new Map([["Page-Save-button", { testId: "Page-Save-button", tag: "button", tagType: 1 }]]),
         }],
         [skippedPath, {
@@ -98,7 +83,7 @@ describe("build component analysis cache", () => {
 
       expect(warn).not.toHaveBeenCalled();
       expect(loaded?.size).toBe(2);
-      expect(loaded?.get(pagePath)?.dependencies?.childrenComponentSet).toEqual(new Set(["Child"]));
+      expect(loaded?.get(pagePath)?.dependencies?.childrenComponentSet).toEqual(new Set(["ChildOne", "ChildTwo"]));
       expect(loaded?.get(skippedPath)?.dependencies).toBeNull();
     }
     finally {
@@ -107,7 +92,7 @@ describe("build component analysis cache", () => {
   });
 
   it("discards the cache when its fingerprint changes", () => {
-    const projectRoot = createTempRoot();
+    const projectRoot = makeTempRoot("vue-pom-build-cache-");
     try {
       const cachePath = getBuildComponentAnalysisCachePath(projectRoot);
       const warn = vi.fn();
@@ -141,7 +126,7 @@ describe("router introspection cache", () => {
   });
 
   it("round-trips route maps and entries", () => {
-    const projectRoot = createTempRoot();
+    const projectRoot = makeTempRoot("vue-pom-build-cache-");
     try {
       fs.mkdirSync(path.join(projectRoot, "src"), { recursive: true });
       fs.writeFileSync(path.join(projectRoot, "src/router.ts"), "export const routes = [];\n");
@@ -174,7 +159,7 @@ describe("router introspection cache", () => {
   });
 
   it("warns when the cached file format is not recognised", () => {
-    const projectRoot = createTempRoot();
+    const projectRoot = makeTempRoot("vue-pom-build-cache-");
     try {
       fs.mkdirSync(path.join(projectRoot, "src"), { recursive: true });
       fs.writeFileSync(path.join(projectRoot, "src/router.ts"), "export const routes = [];\n");
@@ -198,8 +183,35 @@ describe("router introspection cache", () => {
     }
   });
 
+  it("warns when a router fingerprint directory cannot be read", () => {
+    const projectRoot = makeTempRoot("vue-pom-build-cache-");
+    try {
+      fs.mkdirSync(path.join(projectRoot, "src"), { recursive: true });
+      fs.writeFileSync(path.join(projectRoot, "src/router.ts"), "export const routes = [];\n");
+      const originalReaddirSync = fs.readdirSync;
+      const readdirSpy = vi.spyOn(fs, "readdirSync").mockImplementation(((directory: fs.PathLike, options: object) => {
+        if (path.resolve(String(directory)) === path.join(projectRoot, "src/components")) {
+          throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+        }
+        return originalReaddirSync(directory, options as fs.ObjectEncodingOptions & { withFileTypes: true });
+      }) as typeof fs.readdirSync);
+      try {
+        const warn = vi.fn();
+        const fingerprint = computeRouterCacheFingerprint(routerInput(projectRoot), warn);
+        expect(fingerprint).toHaveLength(64);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("Could not read directory"));
+      }
+      finally {
+        readdirSpy.mockRestore();
+      }
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
   it("changes fingerprint when router source changes but ignores declarations and tests", () => {
-    const projectRoot = createTempRoot();
+    const projectRoot = makeTempRoot("vue-pom-build-cache-");
     try {
       fs.mkdirSync(path.join(projectRoot, "src"), { recursive: true });
       const routerPath = path.join(projectRoot, "src/router.ts");

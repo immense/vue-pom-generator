@@ -428,7 +428,7 @@ export function createBuildProcessorPlugin(options: BuildProcessorOptions): Plug
               viewsDirAbs: getViewsDirAbs(),
               sourceDirs: getSourceDirs(),
             },
-          })
+          }, message => loggerRef.current.warn(message))
         : null;
       let result = routerFingerprint
         ? loadRouterIntrospectionCache(projectRootRef.current, routerFingerprint, loggerRef.current)

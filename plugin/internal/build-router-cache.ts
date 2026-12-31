@@ -51,9 +51,15 @@ const ignoredFingerprintDirectories = new Set([
 
 const fingerprintExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
+function isMissingPathError(error: Error): boolean {
+  const code = "code" in error ? String(error.code) : undefined;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 function collectFingerprintFiles(
   projectRoot: string,
   extraRoots: string[],
+  warn?: (message: string) => void,
 ): Array<[string, number, number]> {
   const files = new Map<string, [string, number, number]>();
   const roots = [...new Set([projectRoot, ...extraRoots].map(root => path.resolve(root)))];
@@ -70,7 +76,11 @@ function collectFingerprintFiles(
       try {
         entries = fs.readdirSync(directory, { withFileTypes: true });
       }
-      catch {
+      catch (error) {
+        const failure = error instanceof Error ? error : new Error(String(error));
+        if (!isMissingPathError(failure)) {
+          warn?.(`[vue-pom-generator] Could not read directory ${directory} while fingerprinting the router cache: ${failure.message}`);
+        }
         continue;
       }
       for (const entry of entries) {
@@ -90,8 +100,10 @@ function collectFingerprintFiles(
         if (entry.name.endsWith(".d.ts") || !fingerprintExtensions.has(path.extname(entry.name).toLowerCase()))
           continue;
         const stat = fs.statSync(fullPath, { throwIfNoEntry: false });
-        if (!stat?.isFile())
+        if (!stat?.isFile()) {
+          warn?.(`[vue-pom-generator] Could not inspect router cache fingerprint file ${fullPath}; it will be skipped.`);
           continue;
+        }
         const normalizedPath = path.resolve(fullPath);
         files.set(normalizedPath, [
           path.relative(projectRoot, normalizedPath),
@@ -115,7 +127,10 @@ function serializeShims(shims: RouterCacheFingerprintInput["routerModuleShims"])
   });
 }
 
-export function computeRouterCacheFingerprint(input: RouterCacheFingerprintInput): string {
+export function computeRouterCacheFingerprint(
+  input: RouterCacheFingerprintInput,
+  warn?: (message: string) => void,
+): string {
   const payload = JSON.stringify({
     version: CACHE_VERSION,
     projectRoot: path.resolve(input.projectRoot),
@@ -131,7 +146,7 @@ export function computeRouterCacheFingerprint(input: RouterCacheFingerprintInput
       ...input.pageDirs,
       ...input.sourceDirs.map(dir => path.resolve(input.projectRoot, dir)),
       path.resolve(input.viewsDirAbs),
-    ]),
+    ], warn),
   });
   return crypto.createHash("sha256").update(payload).digest("hex");
 }

@@ -6,42 +6,22 @@ import v8 from "node:v8";
 
 import { describe, expect, it, vi } from "vitest";
 
-import type { IComponentDependencies } from "../utils";
 import {
   type CachedComponentAnalysis,
   getComponentAnalysisCachePath,
   loadComponentAnalysisCache,
   saveComponentAnalysisCache,
 } from "../plugin/analysis-cache";
+import { createComponentDependencies } from "./helpers/component-dependencies";
 
 const EMPTY_FINGERPRINT = "";
-
-function createDependencies(filePath: string): IComponentDependencies {
-  return {
-    filePath,
-    childrenComponentSet: new Set(["ChildOne", "ChildTwo"]),
-    usedComponentSet: new Set(["ChildOne", "ChildTwo", "ChildThree"]),
-    dataTestIdSet: new Set([
-      {
-        selectorValue: {
-          formatted: "Page-Save-button",
-          patternKind: "static",
-          templateVariables: [],
-        },
-      },
-    ]),
-    methodsContent: "    async clickSave() {}\n",
-    generatedMethods: new Map([["clickSave", { parameters: [] }]]),
-    isView: true,
-  };
-}
 
 function createEntry(filePath: string): CachedComponentAnalysis {
   return {
     componentName: "Page",
     mtimeMs: 1_700_000_000_000,
     size: 321,
-    dependencies: createDependencies(filePath),
+    dependencies: createComponentDependencies(filePath),
   };
 }
 
