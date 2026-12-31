@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import v8 from "node:v8";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -166,6 +167,31 @@ describe("router introspection cache", () => {
       expect(loaded?.routeNameMap).toEqual(result.routeNameMap);
       expect(loaded?.routePathMap).toEqual(result.routePathMap);
       expect(loaded?.routeMetaEntries).toEqual(result.routeMetaEntries);
+    }
+    finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("warns when the cached file format is not recognised", () => {
+    const projectRoot = createTempRoot();
+    try {
+      fs.mkdirSync(path.join(projectRoot, "src"), { recursive: true });
+      fs.writeFileSync(path.join(projectRoot, "src/router.ts"), "export const routes = [];\n");
+      const fingerprint = computeRouterCacheFingerprint(routerInput(projectRoot));
+      saveRouterIntrospectionCache(projectRoot, fingerprint, {
+        routeNameMap: new Map(),
+        routePathMap: new Map(),
+        routeMetaEntries: [],
+      }, createLogger());
+
+      const cacheDirectory = path.join(projectRoot, "node_modules", ".cache", "vue-pom-generator");
+      const cacheFileName = fs.readdirSync(cacheDirectory)[0]!;
+      fs.writeFileSync(path.join(cacheDirectory, cacheFileName), v8.serialize({ version: 999 }));
+
+      const logger = createLogger();
+      expect(loadRouterIntrospectionCache(projectRoot, fingerprint, logger)).toBeNull();
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("format is not recognised"));
     }
     finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });

@@ -1,18 +1,16 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
-import process from "node:process";
-import v8 from "node:v8";
 
 import {
   TypeScriptRenderCache,
   type PersistedTypeScriptRenderCacheEntry,
 } from "../../typescript-codegen";
 import type { VuePomGeneratorLogger } from "../logger";
+import { getCacheFileName, getCacheFilePath, readCacheFile, writeCacheFile } from "./cache-file";
 
 const CACHE_VERSION = 1;
-const runtime = "bun" in process.versions ? "bun" : "node";
-const cacheFileName = `rendered-poms-v1-${runtime}.bin`;
+const cacheFileName = getCacheFileName("rendered-poms", CACHE_VERSION);
+const cacheLabel = "rendered POM cache";
 
 interface BuildRenderCacheFile {
   version: number;
@@ -25,31 +23,18 @@ export interface BuildRenderCache {
   save: () => void;
 }
 
-function removeFile(filePath: string, warn: (message: string) => void): void {
-  try {
-    fs.rmSync(filePath, { force: true });
-  }
-  catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    warn(`[vue-pom-generator] Could not remove the rendered POM cache file at ${filePath}: ${message}`);
-  }
-}
-
 function readSnapshot(
   cachePath: string,
   projectRoot: string,
   warn: (message: string) => void,
 ): Array<[string, PersistedTypeScriptRenderCacheEntry]> | undefined {
-  if (!fs.existsSync(cachePath)) return undefined;
-  let parsed: Partial<BuildRenderCacheFile> | null;
-  try {
-    parsed = v8.deserialize(fs.readFileSync(cachePath)) as Partial<BuildRenderCacheFile> | null;
-  }
-  catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    warn(`[vue-pom-generator] Ignoring unreadable rendered POM cache at ${cachePath}: ${message}`);
+  const readResult = readCacheFile<Partial<BuildRenderCacheFile> | null>(cachePath);
+  if (readResult.status === "missing") return undefined;
+  if (readResult.status === "unreadable") {
+    warn(`[vue-pom-generator] Ignoring unreadable rendered POM cache at ${cachePath}: ${readResult.reason}`);
     return undefined;
   }
+  const parsed = readResult.value;
   if (
     !parsed
     || parsed.version !== CACHE_VERSION
@@ -81,8 +66,7 @@ export function openBuildRenderCache(
   logger: VuePomGeneratorLogger,
 ): BuildRenderCache {
   const resolvedProjectRoot = path.resolve(projectRoot);
-  const cacheDirectory = path.join(resolvedProjectRoot, "node_modules", ".cache", "vue-pom-generator");
-  const cachePath = path.join(cacheDirectory, cacheFileName);
+  const cachePath = getCacheFilePath(resolvedProjectRoot, cacheFileName);
   const warn = (message: string) => logger.warn(message);
   const cache = new TypeScriptRenderCache({
     hashCode: input => crypto.createHash("sha256").update(input).digest("hex"),
@@ -91,24 +75,12 @@ export function openBuildRenderCache(
   return {
     cache,
     save() {
-      const temporaryPath = `${cachePath}.${process.pid}.tmp`;
-      try {
-        fs.mkdirSync(cacheDirectory, { recursive: true });
-        const payload: BuildRenderCacheFile = {
-          version: CACHE_VERSION,
-          projectRoot: resolvedProjectRoot,
-          entries: cache.snapshot(),
-        };
-        fs.writeFileSync(temporaryPath, v8.serialize(payload));
-        fs.renameSync(temporaryPath, cachePath);
-      }
-      catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        warn(`[vue-pom-generator] Could not write the rendered POM cache to ${cachePath}: ${message}`);
-      }
-      finally {
-        removeFile(temporaryPath, warn);
-      }
+      const payload: BuildRenderCacheFile = {
+        version: CACHE_VERSION,
+        projectRoot: resolvedProjectRoot,
+        entries: cache.snapshot(),
+      };
+      writeCacheFile(cachePath, payload, warn, cacheLabel);
     },
   };
 }

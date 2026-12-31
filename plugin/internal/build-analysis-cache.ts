@@ -1,10 +1,8 @@
-import fs from "node:fs";
 import path from "node:path";
-import process from "node:process";
-import v8 from "node:v8";
 
 import type { ElementMetadata } from "../../metadata-collector";
 import type { IComponentDependencies } from "../../utils";
+import { getCacheFileName, getCacheFilePath, readCacheFile, removeCacheFile, writeCacheFile } from "./cache-file";
 
 /**
  * Per-file result of compiling one SFC for one-shot generation.
@@ -31,25 +29,15 @@ interface CacheFile {
 }
 
 const CACHE_VERSION = 2;
-const runtime = "bun" in process.versions ? "bun" : "node";
-const cacheFileName = `build-component-analysis-v${CACHE_VERSION}-${runtime}.bin`;
+const cacheFileName = getCacheFileName("build-component-analysis", CACHE_VERSION);
+const cacheLabel = "build component analysis cache";
 
 export function getBuildComponentAnalysisCachePath(projectRoot: string): string {
-  return path.join(projectRoot, "node_modules", ".cache", "vue-pom-generator", cacheFileName);
-}
-
-function removeFile(filePath: string, warn: (message: string) => void): void {
-  try {
-    fs.rmSync(filePath, { force: true });
-  }
-  catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    warn(`[vue-pom-generator] Could not remove the build component analysis cache file at ${filePath}: ${message}`);
-  }
+  return getCacheFilePath(projectRoot, cacheFileName);
 }
 
 function discardCache(cachePath: string, warn: (message: string) => void, reason: string): null {
-  removeFile(cachePath, warn);
+  removeCacheFile(cachePath, warn, cacheLabel);
   warn(`[vue-pom-generator] Discarded the build component analysis cache at ${cachePath} because ${reason}.`);
   return null;
 }
@@ -73,17 +61,12 @@ export function loadBuildComponentAnalysisCache(
   fingerprint: string,
   warn: (message: string) => void,
 ): Map<string, CachedBuildComponentAnalysis> | null {
-  if (!fs.existsSync(cachePath)) return null;
+  const readResult = readCacheFile<Partial<CacheFile> | null>(cachePath);
+  if (readResult.status === "missing") return null;
+  if (readResult.status === "unreadable")
+    return discardCache(cachePath, warn, `it could not be read (${readResult.reason})`);
 
-  let parsed: Partial<CacheFile> | null;
-  try {
-    parsed = v8.deserialize(fs.readFileSync(cachePath)) as Partial<CacheFile> | null;
-  }
-  catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return discardCache(cachePath, warn, `it could not be read (${message})`);
-  }
-
+  const parsed = readResult.value;
   if (
     !parsed
     || parsed.version !== CACHE_VERSION
@@ -124,23 +107,11 @@ export function saveBuildComponentAnalysisCache(
   entries: Map<string, CachedBuildComponentAnalysis>,
   warn: (message: string) => void,
 ): void {
-  const temporaryPath = `${cachePath}.${process.pid}.tmp`;
-  try {
-    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-    const payload: CacheFile = {
-      version: CACHE_VERSION,
-      projectRoot: path.resolve(projectRoot),
-      fingerprint,
-      entries: [...entries.entries()],
-    };
-    fs.writeFileSync(temporaryPath, v8.serialize(payload));
-    fs.renameSync(temporaryPath, cachePath);
-  }
-  catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    warn(`[vue-pom-generator] Could not write the build component analysis cache to ${cachePath}: ${message}`);
-  }
-  finally {
-    removeFile(temporaryPath, warn);
-  }
+  const payload: CacheFile = {
+    version: CACHE_VERSION,
+    projectRoot: path.resolve(projectRoot),
+    fingerprint,
+    entries: [...entries.entries()],
+  };
+  writeCacheFile(cachePath, payload, warn, cacheLabel);
 }
