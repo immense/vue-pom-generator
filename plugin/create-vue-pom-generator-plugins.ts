@@ -595,6 +595,7 @@ export function createGeneratorPlugins(options: PomGeneratorPluginOptions, gener
     componentHierarchyMap,
     elementMetadata,
     vueFilesPathMap,
+    crossFileKeyRegistry,
     nativeWrappers,
     optionKeyAttribute,
     skipTestIdGenerationInsideComponents,

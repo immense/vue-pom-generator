@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { PluginOption } from "vite";
 
 import type { ElementMetadata } from "../metadata-collector";
+import type { CrossFileKeyBinding, CrossFileKeyRegistry } from "../transform";
 import type { IComponentDependencies, NativeWrappersMap } from "../utils";
 import type { IncludeFilePredicate } from "./types";
 import type { VuePomGeneratorLogger } from "./logger";
@@ -17,6 +18,7 @@ interface InternalPluginFactoryOptions {
   componentHierarchyMap: Map<string, IComponentDependencies>;
   elementMetadata: Map<string, Map<string, ElementMetadata>>;
   vueFilesPathMap: Map<string, string>;
+  crossFileKeyRegistry: CrossFileKeyRegistry;
   nativeWrappers: NativeWrappersMap;
   optionKeyAttribute: Record<string, string>;
   skipTestIdGenerationInsideComponents: string[];
@@ -29,7 +31,7 @@ interface InternalPluginFactoryOptions {
   generation: ResolvedGenerationSupportOptions;
   projectRootRef: { current: string };
   basePageClassPath?: string;
-  collectSource: (code: string, filename: string) => Promise<void>;
+  collectSource: (code: string, filename: string) => Promise<CrossFileKeyBinding[]>;
   isFileInScope: (filename: string) => boolean;
   generationOnly: boolean;
   awaitInitialGeneration: boolean;
@@ -111,11 +113,16 @@ export function createInternalPlugins(options: InternalPluginFactoryOptions): { 
     componentHierarchyMap,
     elementMetadata,
     vueFilesPathMap,
+    crossFileKeyRegistry: options.crossFileKeyRegistry,
+    nativeWrappers,
+    optionKeyAttribute,
+    skipTestIdGenerationInsideComponents,
     getPageDirs,
     getComponentDirs,
     getLayoutDirs,
     getViewsDir,
     getSourceDirs,
+    getWrapperSearchRoots,
     basePageClassPath,
     normalizedBasePagePath,
     generation,

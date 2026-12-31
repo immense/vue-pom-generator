@@ -18,6 +18,18 @@ describe("generateVuePoms", () => {
     fs.writeFileSync(filePath, content);
   };
   const generate = () => generateVuePoms(options, { root, logLevel: "silent" });
+  const readGeneratedOutputs = () => {
+    const outputDir = path.join(root, "tests/playwright/__generated__");
+    return Object.fromEntries(
+      fs.readdirSync(outputDir)
+        .filter(file => file.endsWith(".g.ts") || file.endsWith(".json"))
+        .sort()
+        .map(file => [file, fs.readFileSync(path.join(outputDir, file), "utf8")]),
+    );
+  };
+  const clearGeneratorCaches = () => {
+    fs.rmSync(path.join(root, "node_modules/.cache/vue-pom-generator"), { recursive: true, force: true });
+  };
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "pom-generate-"));
@@ -352,6 +364,95 @@ describe("generateVuePoms", () => {
       await first;
     }
     await expect(generate()).resolves.toBeUndefined();
+  });
+
+  it("replays cached cross-file slot keys when incrementally recompiling a changed child", async () => {
+    write("src/views/ParentView.vue", [
+      '<script setup lang="ts">',
+      "const rows = [{ id: 1 }];",
+      "</script>",
+      "<template>",
+      '  <MyList :items="rows">',
+      '    <template #item="{ data }">',
+      "      <div>",
+      '        <ChildPanel :subject="data" />',
+      "      </div>",
+      "    </template>",
+      "  </MyList>",
+      "</template>",
+    ].join("\n"));
+    write("src/components/ChildPanel.vue", [
+      '<script setup lang="ts">',
+      "const save = () => {};",
+      "</script>",
+      "<template>",
+      '  <button @click="save">Save</button>',
+      "</template>",
+    ].join("\n"));
+
+    await generate();
+    const childPomPath = "tests/playwright/__generated__/ChildPanel.g.ts";
+    expect(read(childPomPath)).toContain("clickSaveByKey");
+
+    write("src/components/ChildPanel.vue", [
+      '<script setup lang="ts">',
+      "const save = () => {};",
+      "const cancel = () => {};",
+      "</script>",
+      "<template>",
+      '  <button @click="save">Save</button>',
+      '  <button @click="cancel">Cancel</button>',
+      "</template>",
+    ].join("\n"));
+
+    await generate();
+    const incrementalOutputs = readGeneratedOutputs();
+    clearGeneratorCaches();
+    await generate();
+
+    expect(readGeneratedOutputs()).toEqual(incrementalOutputs);
+    expect(read(childPomPath)).toContain("clickSaveByKey");
+  });
+
+  it("invalidates an unchanged child when its parent starts using a keyed slot", async () => {
+    write("src/views/ParentView.vue", '<template><ChildPanel :subject="{ id: 1 }" /></template>');
+    write("src/components/ChildPanel.vue", [
+      '<script setup lang="ts">',
+      "const save = () => {};",
+      "</script>",
+      "<template>",
+      '  <button @click="save">Save</button>',
+      "</template>",
+    ].join("\n"));
+
+    await generate();
+    const childPomPath = "tests/playwright/__generated__/ChildPanel.g.ts";
+    const before = read(childPomPath);
+    expect(before).not.toContain("clickSaveByKey");
+
+    write("src/views/ParentView.vue", [
+      '<script setup lang="ts">',
+      "const rows = [{ id: 1 }];",
+      "</script>",
+      "<template>",
+      '  <MyList :items="rows">',
+      '    <template #item="{ data }">',
+      "      <div>",
+      '        <ChildPanel :subject="data" />',
+      "      </div>",
+      "    </template>",
+      "  </MyList>",
+      "</template>",
+    ].join("\n"));
+
+    await generate();
+    const incrementalOutputs = readGeneratedOutputs();
+    clearGeneratorCaches();
+    await generate();
+
+    expect(readGeneratedOutputs()).toEqual(incrementalOutputs);
+    expect(read(childPomPath)).not.toBe(before);
+    expect(read(childPomPath)).toContain("clickSaveByKey");
   });
 
   it("leaves outputs unchanged when an ordinary Vite build fails", async () => {

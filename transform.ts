@@ -664,6 +664,9 @@ function getNormalizedFilePath(filePath: string): string {
  */
 export type CrossFileKeyRegistry = Map<string, string>;
 
+/** A keyed slot binding recorded by a parent component for one child component tag. */
+export type CrossFileKeyBinding = [childComponentName: string, propName: string];
+
 /**
  * Creates a NodeTransform that adds data-testid attributes to elements
  */
@@ -690,6 +693,8 @@ export function createTestIdTransform(
     } | null;
     /** Shared registry for cross-file keyed slot context. */
     crossFileKeyRegistry?: CrossFileKeyRegistry;
+    /** Called whenever this component records a keyed slot binding for a child component. */
+    onCrossFileKeyBinding?: (childComponentName: string, propName: string) => void;
     /**
      * Per-component map of SFC component name -> attribute/binding name that overrides
      * the conventional identity for repeated option controls.
@@ -706,6 +711,7 @@ export function createTestIdTransform(
   const wrapperSearchRoots = options.wrapperSearchRoots ?? [];
   const annotatorMetadata = options.annotatorMetadata ?? null;
   const crossFileKeyRegistry = options.crossFileKeyRegistry;
+  const onCrossFileKeyBinding = options.onCrossFileKeyBinding;
   const optionKeyAttribute = options.optionKeyAttribute ?? {};
   const resolvedNativeWrappers: NativeWrappersMap = Object.fromEntries(
     Object.entries(nativeWrappers).map(([tag, config]) => [tag, { ...config }]),
@@ -1021,6 +1027,7 @@ export function createTestIdTransform(
                 ) {
                   const propName = (prop.arg as SimpleExpressionNode).content;
                   crossFileKeyRegistry.set(element.tag, propName);
+                  onCrossFileKeyBinding?.(element.tag, propName);
                   break;
                 }
               }

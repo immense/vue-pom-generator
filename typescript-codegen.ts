@@ -44,15 +44,48 @@ export type TypeScriptClassMember =
   | OptionalKind<MethodDeclarationStructure>
   | OptionalKind<PropertyDeclarationStructure>;
 
-/** One latest rendered value per output, owned by a single dev server. Never retains ASTs. */
+export interface PersistedTypeScriptRenderCacheEntry {
+  inputHash: string;
+  content: string;
+}
+
+export interface TypeScriptRenderCacheOptions {
+  hashCode?: (input: string) => string;
+  snapshot?: Array<[string, PersistedTypeScriptRenderCacheEntry]>;
+}
+
+type TypeScriptRenderCacheEntry =
+  | { input: string; content: string }
+  | { inputHash: string; content: string };
+
+/** One latest rendered value per output. Never retains ASTs. */
 export class TypeScriptRenderCache {
-  private readonly entries = new Map<string, { input: string; content: string }>();
+  private readonly entries = new Map<string, TypeScriptRenderCacheEntry>();
+  private readonly hashCode?: (input: string) => string;
+
+  constructor(options: TypeScriptRenderCacheOptions = {}) {
+    this.hashCode = options.hashCode;
+    for (const [filePath, entry] of options.snapshot ?? []) {
+      if (this.hashCode) this.entries.set(filePath, { inputHash: entry.inputHash, content: entry.content });
+    }
+  }
 
   render(filePath: string, input: string, build: () => string): string {
     const previous = this.entries.get(filePath);
-    if (previous?.input === input) return previous.content;
+    const inputHash = this.hashCode?.(input);
+    if (previous) {
+      if (this.hashCode) {
+        if ("inputHash" in previous && previous.inputHash === inputHash) return previous.content;
+      }
+      else if ("input" in previous && previous.input === input) {
+        return previous.content;
+      }
+    }
     const content = build();
-    this.entries.set(filePath, { input, content });
+    this.entries.set(
+      filePath,
+      this.hashCode ? { inputHash: inputHash!, content } : { input, content },
+    );
     return content;
   }
 
@@ -60,6 +93,15 @@ export class TypeScriptRenderCache {
     for (const filePath of this.entries.keys()) {
       if (!filePaths.has(filePath)) this.entries.delete(filePath);
     }
+  }
+
+  /** Only entries from a cache constructed with `hashCode` can be persisted. */
+  snapshot(): Array<[string, PersistedTypeScriptRenderCacheEntry]> {
+    const entries: Array<[string, PersistedTypeScriptRenderCacheEntry]> = [];
+    for (const [filePath, entry] of this.entries) {
+      if ("inputHash" in entry) entries.push([filePath, { inputHash: entry.inputHash, content: entry.content }]);
+    }
+    return entries;
   }
 }
 
