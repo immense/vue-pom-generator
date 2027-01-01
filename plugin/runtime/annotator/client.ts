@@ -3,7 +3,7 @@ import { arrow, autoPlacement, autoUpdate, computePosition, offset, shift, type 
 import { AnnotationCommentEditor } from "./comment-editor";
 import { formatAnnotations, formatSingleAnnotationPreview, referenceText, targetIdentityMatches, type AnnotationReference, type FormattedAnnotation, type OutputDetail } from "./format";
 import { ANNOTATOR_ROOT_ATTR, ANNOTATOR_STYLES, SOURCE_OUTLINES_CLASS, sourceOutlineStyles } from "./styles";
-import { automaticToolbarPosition } from "./toolbar-position";
+import { measureToolbarPosition } from "./toolbar-position";
 import { normalizeInlineText } from "./text-utils";
 import { resolveVueComponentInfo, type VueDetectorOptions } from "./vue-detector";
 
@@ -298,6 +298,7 @@ class AnnotatorRuntime {
   private currentPanelEl: HTMLElement | null = null;
   private toastTimer: number | null = null;
   private toolbarPosition: ToolbarPosition | null = null;
+  private cancelToolbarMeasurement?: () => void;
   private submitting = false;
 
   constructor(options: AnnotatorClientOptions) {
@@ -444,12 +445,14 @@ class AnnotatorRuntime {
       }
       if (!this.toolbarPosition && records.some(record => !isInsideAnnotatorTree(record.target))) schedulePlacement();
     });
-    mutations.observe(document.body, {
+    mutations.observe(document.documentElement, {
       subtree: true,
       childList: true,
-      attributeFilter: ["class", "style", "hidden", "open", "role", "data-callout-avoid"],
+      attributeFilter: ["class", "style", "hidden", "open", "type", "role", "href", "contenteditable", "data-callout-avoid"],
     });
-    window.addEventListener("transitionend", schedulePlacement, true);
+    for (const event of ["load", "animationend", "transitionend"]) {
+      document.addEventListener(event, schedulePlacement, true);
+    }
     window.addEventListener("scroll", () => {
       this.renderMarkers();
       schedulePlacement();
@@ -555,12 +558,19 @@ class AnnotatorRuntime {
   }
 
   private applyToolbarPosition() {
+    this.cancelToolbarMeasurement?.();
+    this.cancelToolbarMeasurement = undefined;
     if (this.toolbarPosition) {
       this.toolbarPosition = this.clampToolbarPosition(this.toolbarPosition);
+      this.setToolbarPosition(this.toolbarPosition);
+      return;
     }
-    const position = this.toolbarPosition ?? automaticToolbarPosition(this.toolbarEl);
-    this.toolbarEl.style.left = toCssPixels(position.left);
-    this.toolbarEl.style.top = toCssPixels(position.top);
+    this.cancelToolbarMeasurement = measureToolbarPosition(this.toolbarEl, position => this.setToolbarPosition(position));
+  }
+
+  private setToolbarPosition(position: ToolbarPosition) {
+    this.toolbarEl.style.left = `${position.left}px`;
+    this.toolbarEl.style.top = `${position.top}px`;
     this.toolbarEl.style.right = "auto";
     this.toolbarEl.style.bottom = "auto";
   }
@@ -1112,5 +1122,6 @@ export function mountAnnotatorClient(options: AnnotatorClientOptions) {
 // Test-only values and pure helpers (no DOM access).
 export const __internal = {
   annotationsStorageKey: ANNOTATIONS_STORAGE_KEY,
+  toolbarPositionStorageKey: TOOLBAR_POSITION_STORAGE_KEY,
   placementPrimarySide,
 };

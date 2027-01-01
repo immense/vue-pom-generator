@@ -4,23 +4,37 @@ import { ANNOTATOR_ROOT_ATTR } from "./styles";
 
 type Size = Pick<CalloutTargetBox, "width" | "height">;
 
-function toolbarObstacles() {
-  const obstacles: CalloutTargetBox[] = [];
-  for (const element of document.querySelectorAll(OVERLAY_AVOID_SELECTOR)) {
-    if (element.closest(`[${ANNOTATOR_ROOT_ATTR}]`)) continue;
-    const rect = element.getBoundingClientRect();
-    if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= window.innerHeight
-      || rect.right <= 0 || rect.left >= window.innerWidth) continue;
-    if (element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
-      obstacles.push(rect);
-    }
+export function measureToolbarPosition(toolbar: HTMLElement, apply: (position: ReturnType<typeof placeToolbar>) => void) {
+  const position = (obstacles: CalloutTargetBox[]) => {
+    if (!toolbar.isConnected) return;
+    const margin = Number.parseFloat(getComputedStyle(toolbar).getPropertyValue("--vpg-annotator-edge-offset"));
+    apply(placeToolbar(toolbar.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }, margin, obstacles));
+  };
+  const controls = Array.from(document.querySelectorAll(OVERLAY_AVOID_SELECTOR))
+    .filter(element => !element.closest(`[${ANNOTATOR_ROOT_ATTR}]`) && element.getClientRects().length > 0);
+  if (!controls.length) {
+    position([]);
+    return;
   }
-  return obstacles;
-}
 
-export function automaticToolbarPosition(toolbar: HTMLElement) {
-  const margin = Number.parseFloat(getComputedStyle(toolbar).getPropertyValue("--vpg-annotator-edge-offset"));
-  return placeToolbar(toolbar.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }, margin, toolbarObstacles());
+  // The first batch includes every observed control, clipped by the viewport and its scroll containers.
+  const observer = new IntersectionObserver((entries) => {
+    observer.disconnect();
+    const obstacles: CalloutTargetBox[] = [];
+    for (const { intersectionRect, target } of entries) {
+      if (!intersectionRect.width || !intersectionRect.height) continue;
+      if (target.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+        obstacles.push(intersectionRect);
+      }
+    }
+    position(obstacles);
+  });
+  for (const element of controls) observer.observe(element);
+  return () => {
+    // Discard queued measurements when a newer scan or a drag supersedes this one.
+    observer.takeRecords();
+    observer.disconnect();
+  };
 }
 
 /** Sweep upward on each edge, then in the middle. Each obstruction is passed at most once per column. */
