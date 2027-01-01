@@ -150,6 +150,35 @@ test("tracks links and editable regions as they become interactive", async ({ pa
   await expect.poll(top).toBeLessThan(initial.y);
 });
 
+test("tracks application state attributes and text reflow in place", async ({ page }) => {
+  await page.addStyleTag({ content: 'footer[data-state="closed"] { display: none }' });
+  const { top, initial } = await addComposer(page, '<div style="white-space:pre">Draft</div><button>Send</button>');
+  const footer = page.locator("footer");
+  await footer.evaluate(element => element.setAttribute("data-state", "closed"));
+  await expect.poll(top).toBe(initial.y);
+  await footer.evaluate(element => element.setAttribute("data-state", "open"));
+  await expect.poll(top).toBeLessThan(initial.y);
+  await footer.locator("div").evaluate((element) => {
+    element.firstChild!.nodeValue = "Line\n".repeat(10);
+  });
+  await expect.poll(top).toBe(initial.y);
+});
+
+test("tracks CSS visibility driven by focus and checkbox state", async ({ page }) => {
+  await page.addStyleTag({ content: `
+    footer input { position: fixed; left: 10px; top: 10px }
+    footer:focus-within button, footer input:checked + button { display: none }
+  ` });
+  const { top, initial } = await addComposer(page, '<input type="checkbox"><button>Send</button>');
+  const toggle = page.locator("footer input");
+  await toggle.focus();
+  await expect.poll(top).toBe(initial.y);
+  await toggle.blur();
+  await expect.poll(top).toBeLessThan(initial.y);
+  await toggle.evaluate((input: HTMLInputElement) => input.click());
+  await expect.poll(top).toBe(initial.y);
+});
+
 test("rechecks controls when an image finishes loading", async ({ page }) => {
   const { top, initial } = await addComposer(page, '<img style="display:block"><button>Send</button>');
   await page.locator("footer img").evaluate((image: HTMLImageElement) => {

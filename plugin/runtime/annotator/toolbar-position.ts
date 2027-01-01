@@ -39,6 +39,9 @@ export function measureToolbarPosition(toolbar: HTMLElement, apply: (position: R
 
 /** Sweep upward on each edge, then in the middle. Each obstruction is passed at most once per column. */
 export function placeToolbar(toolbar: Size, viewport: Size, margin: number, obstacles: CalloutTargetBox[]) {
+  if (!Number.isFinite(margin) || margin < 0) {
+    throw new Error("[vue-pom-generator] --vpg-annotator-edge-offset must be a finite, non-negative pixel value.");
+  }
   const insetX = Math.min(margin, Math.max(0, (viewport.width - toolbar.width) / 2));
   const insetY = Math.min(margin, Math.max(0, (viewport.height - toolbar.height) / 2));
   const right = Math.max(0, viewport.width - toolbar.width - insetX);

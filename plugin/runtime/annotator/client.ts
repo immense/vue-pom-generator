@@ -82,6 +82,7 @@ const TOOLBAR_ICON_MARKUP: Record<ToolbarIconName, string> = {
 
 
 function isInsideAnnotatorTree(node: EventTarget | null): boolean {
+  if (node instanceof Text) node = node.parentElement;
   return node instanceof Element && !!node.closest(`[${ANNOTATOR_ROOT_ATTR}]`);
 }
 
@@ -444,15 +445,19 @@ class AnnotatorRuntime {
         mutations.disconnect();
         return;
       }
-      if (!this.toolbarPosition && records.some(record => !isInsideAnnotatorTree(record.target))) schedulePlacement();
+      if (this.canPlaceAutomatically && records.some(record => !isInsideAnnotatorTree(record.target))) schedulePlacement();
     });
     mutations.observe(document.documentElement, {
       subtree: true,
       childList: true,
-      attributeFilter: ["class", "style", "hidden", "open", "type", "role", "href", "contenteditable", "data-callout-avoid"],
+      attributes: true,
+      characterData: true,
     });
-    for (const event of ["load", "animationend", "transitionend"]) {
-      document.addEventListener(event, schedulePlacement, true);
+    const onLayoutChange = (event: Event) => {
+      if (!isInsideAnnotatorTree(event.target)) schedulePlacement();
+    };
+    for (const event of ["load", "animationend", "transitionend", "input", "change", "focusin", "focusout"]) {
+      document.addEventListener(event, onLayoutChange, true);
     }
     window.addEventListener("scroll", () => {
       this.renderMarkers();

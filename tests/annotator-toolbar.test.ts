@@ -10,6 +10,10 @@ describe("automatic toolbar placement", () => {
     expect(placeToolbar(toolbar, viewport, 20, [])).toEqual({ left: 640, top: 630 });
   });
 
+  it.each([Number.NaN, Infinity, -1])("rejects an invalid toolbar margin of %s", (margin) => {
+    expect(() => placeToolbar(toolbar, viewport, margin, [])).toThrow("--vpg-annotator-edge-offset");
+  });
+
   it("finds a gap along the right edge even if both bottom corners and the header are occupied", () => {
     const filters = { x: 0, y: 560, width: 550, height: 140 };
     const header = { x: 0, y: 0, width: 1000, height: 80 };
