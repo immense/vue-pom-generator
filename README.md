@@ -413,6 +413,11 @@ layout and are never drawn on the annotator itself. Unoutlined areas show where 
 is no source location. Turn outlines off with **Annotator settings → Outline source
 elements** (on by default, remembered in `localStorage`).
 
+The toolbar starts at the bottom right and moves out of the way of visible controls
+as the page changes. Add `data-callout-avoid` to reserve space for another region.
+Drag the six-dot handle to pin a position for this site. Choose **Annotator
+settings → Use automatic position** to clear the pin and resume automatic placement.
+
 Hover and click snap to the nearest element, itself or an ancestor, that has a source
 location. The highlight and its label show that element's component and
 **Source** and **Used at** locations when available, and a click annotates it.

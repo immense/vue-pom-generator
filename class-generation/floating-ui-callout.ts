@@ -1,3 +1,4 @@
+import { expandRect, overlapArea, OVERLAY_AVOID_SELECTOR } from "./overlay-geometry";
 import { arrow, autoPlacement, computePosition, limitShift, offset, shift } from "./floating-ui";
 import {
 	POINTER_CALLOUT_IDS,
@@ -7,27 +8,6 @@ import {
 	measureCalloutBubble,
 } from "./callout";
 import type { PwPage } from "./playwright-types";
-
-const __PW_POINTER_CALLOUT_AVOID_SELECTOR__
-	= [
-		"[data-callout-avoid]",
-		"button",
-		"input",
-		"textarea",
-		"select",
-		"summary",
-		"a[href]",
-		"[role='button']",
-		"[role='link']",
-		"[role='textbox']",
-		"[role='combobox']",
-		"[role='option']",
-		"[role='tab']",
-		"[role='menuitem']",
-		"[contenteditable='']",
-		"[contenteditable='true']",
-		"[contenteditable]:not([contenteditable='false'])",
-	].join(",");
 
 type Placement =
 	| "top"
@@ -98,12 +78,6 @@ interface CalloutPositionResult {
 	y: number;
 }
 
-function __pw_overlap_area__(first: CalloutTargetBox, second: CalloutTargetBox): number {
-	const horizontal = Math.max(0, Math.min(first.x + first.width, second.x + second.width) - Math.max(first.x, second.x));
-	const vertical = Math.max(0, Math.min(first.y + first.height, second.y + second.height) - Math.max(first.y, second.y));
-	return horizontal * vertical;
-}
-
 function __pw_rect_center_distance__(first: CalloutTargetBox, second: CalloutTargetBox): number {
 	const firstCenterX = first.x + first.width / 2;
 	const firstCenterY = first.y + first.height / 2;
@@ -116,15 +90,6 @@ function __pw_rect_gap__(first: CalloutTargetBox, second: CalloutTargetBox): num
 	const horizontalGap = Math.max(0, Math.max(second.x - (first.x + first.width), first.x - (second.x + second.width)));
 	const verticalGap = Math.max(0, Math.max(second.y - (first.y + first.height), first.y - (second.y + second.height)));
 	return Math.max(horizontalGap, verticalGap);
-}
-
-function __pw_expand_rect__(rect: CalloutTargetBox, padding: number): CalloutTargetBox {
-	return {
-		height: rect.height + (padding * 2),
-		width: rect.width + (padding * 2),
-		x: rect.x - padding,
-		y: rect.y - padding,
-	};
 }
 
 function __pw_parse_placement__(placement: Placement): {
@@ -372,11 +337,11 @@ async function __pw_compute_callout_layout__(
 			height: floatingRect.height,
 		};
 		const protectedOverlap = context.protectedTargetRects.reduce(
-			(sum, avoidRect) => sum + __pw_overlap_area__(positionedRect, avoidRect),
+			(sum, avoidRect) => sum + overlapArea(positionedRect, avoidRect),
 			0,
 		);
 		const avoidOverlap = context.avoidRects.reduce(
-			(sum, avoidRect) => sum + __pw_overlap_area__(positionedRect, __pw_expand_rect__(avoidRect, POINTER_CALLOUT_THEME.avoidPadding)),
+			(sum, avoidRect) => sum + overlapArea(positionedRect, expandRect(avoidRect, POINTER_CALLOUT_THEME.avoidPadding)),
 			0,
 		);
 		const targetGap = __pw_rect_gap__(positionedRect, targetRect);
@@ -753,7 +718,7 @@ export const floatingUiCalloutRenderer: CalloutRenderer = {
 				};
 			},
 			{
-				avoidSelector: __PW_POINTER_CALLOUT_AVOID_SELECTOR__,
+				avoidSelector: OVERLAY_AVOID_SELECTOR,
 				ex: request.targetBox.x + request.targetBox.width / 2,
 				ey: request.targetBox.y + request.targetBox.height / 2,
 				overlayIds: request.overlayIds,

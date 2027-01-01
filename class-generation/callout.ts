@@ -1,3 +1,4 @@
+import { OVERLAY_AVOID_PADDING } from "./overlay-geometry";
 import type { PwLocator, PwPage } from "./playwright-types";
 
 export const POINTER_CALLOUT_IDS = {
@@ -9,7 +10,7 @@ export const POINTER_CALLOUT_IDS = {
 export const POINTER_CALLOUT_THEME = {
 	arrowPadding: 10,
 	arrowSize: 14,
-	avoidPadding: 12,
+	avoidPadding: OVERLAY_AVOID_PADDING,
 	background: "#dc2626",
 	border: "0px solid transparent",
 	borderRadius: 0,

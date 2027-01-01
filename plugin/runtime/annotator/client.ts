@@ -3,6 +3,7 @@ import { arrow, autoPlacement, autoUpdate, computePosition, offset, shift, type 
 import { AnnotationCommentEditor } from "./comment-editor";
 import { formatAnnotations, formatSingleAnnotationPreview, referenceText, targetIdentityMatches, type AnnotationReference, type FormattedAnnotation, type OutputDetail } from "./format";
 import { ANNOTATOR_ROOT_ATTR, ANNOTATOR_STYLES, SOURCE_OUTLINES_CLASS, sourceOutlineStyles } from "./styles";
+import { automaticToolbarPosition } from "./toolbar-position";
 import { normalizeInlineText } from "./text-utils";
 import { resolveVueComponentInfo, type VueDetectorOptions } from "./vue-detector";
 
@@ -302,7 +303,8 @@ class AnnotatorRuntime {
   constructor(options: AnnotatorClientOptions) {
     this.options = options;
     this.settings = this.loadSettings();
-    this.annotations = this.loadAnnotations();    this.toolbarPosition = this.loadToolbarPosition();
+    this.annotations = this.loadAnnotations();
+    this.toolbarPosition = this.loadToolbarPosition();
   }
 
   mount() {
@@ -426,7 +428,32 @@ class AnnotatorRuntime {
   private attachGlobalListeners() {
     this.shieldEl.addEventListener("mousemove", (event) => this.onShieldMouseMove(event));
     this.shieldEl.addEventListener("click", (event) => this.onShieldClick(event));
-    window.addEventListener("scroll", () => this.renderMarkers(), true);
+    // Coalesce application updates. Ignore our own marker, panel and position changes.
+    let pending: number | undefined;
+    const schedulePlacement = () => {
+      if (this.toolbarPosition || pending !== undefined) return;
+      pending = window.setTimeout(() => {
+        pending = undefined;
+        if (this.toolbarEl.isConnected && !this.toolbarPosition) this.applyToolbarPosition();
+      }, 100);
+    };
+    const mutations = new MutationObserver((records) => {
+      if (!this.toolbarEl.isConnected) {
+        mutations.disconnect();
+        return;
+      }
+      if (!this.toolbarPosition && records.some(record => !isInsideAnnotatorTree(record.target))) schedulePlacement();
+    });
+    mutations.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributeFilter: ["class", "style", "hidden", "open", "role", "data-callout-avoid"],
+    });
+    window.addEventListener("transitionend", schedulePlacement, true);
+    window.addEventListener("scroll", () => {
+      this.renderMarkers();
+      schedulePlacement();
+    }, true);
     window.addEventListener("resize", () => {
       this.renderMarkers();
       this.applyToolbarPosition();
@@ -528,16 +555,10 @@ class AnnotatorRuntime {
   }
 
   private applyToolbarPosition() {
-    if (!this.toolbarPosition) {
-      this.toolbarEl.style.left = "";
-      this.toolbarEl.style.top = "";
-      this.toolbarEl.style.right = "";
-      this.toolbarEl.style.bottom = "";
-      return;
+    if (this.toolbarPosition) {
+      this.toolbarPosition = this.clampToolbarPosition(this.toolbarPosition);
     }
-
-    const position = this.clampToolbarPosition(this.toolbarPosition);
-    this.toolbarPosition = position;
+    const position = this.toolbarPosition ?? automaticToolbarPosition(this.toolbarEl);
     this.toolbarEl.style.left = toCssPixels(position.left);
     this.toolbarEl.style.top = toCssPixels(position.top);
     this.toolbarEl.style.right = "auto";
@@ -933,6 +954,14 @@ class AnnotatorRuntime {
       checkboxField("Show component labels", "showComponentTree"),
       checkboxField("Outline source elements", "showSourceOutlines"),
     );
+    if (this.toolbarPosition) {
+      body.append(createButton("Use automatic position", () => {
+        this.toolbarPosition = null;
+        this.saveToolbarPosition();
+        this.closePanel();
+        this.applyToolbarPosition();
+      }));
+    }
     this.showPanel(panel, () => this.attachFloating(this.settingsButton!, panel, arrowEl, "top-start", ["top-start", "left-start", "top-end", "left-end"]));
   }
 
