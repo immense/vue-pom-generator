@@ -29,6 +29,15 @@ describe("automatic toolbar placement", () => {
     expect(placeToolbar(toolbar, viewport, 20, [full])).toEqual({ left: 640, top: 630 });
   });
 
+  it("breaks equal coverage ties using clearance, without covering a control for extra padding", () => {
+    const full = { x: 0, y: 0, ...viewport };
+    const nearRight = { x: 640, y: 600, width: 340, height: 29 };
+    const leftButton = { x: 20, y: 630, width: 20, height: 20 };
+    const header = { x: 0, y: 0, width: 1000, height: 90 };
+    expect(placeToolbar(toolbar, viewport, 20, [full, nearRight])).toEqual({ left: 20, top: 630 });
+    expect(placeToolbar(toolbar, viewport, 20, [full, nearRight, leftButton, header])).toEqual({ left: 640, top: 630 });
+  });
+
   it("keeps the drag handle reachable when even the toolbar cannot fit", () => {
     expect(placeToolbar(toolbar, { width: 320, height: 40 }, 20, [])).toEqual({ left: 0, top: 0 });
   });

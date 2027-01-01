@@ -111,6 +111,22 @@ async function addComposer(page: Page, content: string) {
   return { top, initial };
 }
 
+test("suspends pending placement while the handle is held and resumes on release without a drag", async ({ page }) => {
+  await page.locator("main").evaluate(element => element.remove());
+  const { top, initial } = await addComposer(page, "<button>Send</button>");
+  const heldTop = await top();
+  await page.locator(".vpg-annotator-toolbar-handle").hover();
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
+  await page.locator("footer").evaluate(element => element.remove());
+  await page.mouse.down();
+  await page.clock.fastForward(500);
+  expect(await top()).toBe(heldTop);
+  await page.mouse.up();
+  await expect.poll(top).toBe(initial.y);
+  expect(await page.evaluate(key => localStorage.getItem(key), __internal.toolbarPositionStorageKey)).toBeNull();
+});
+
 test("responds to root classes and input type changes", async ({ page }) => {
   await page.addStyleTag({ content: "html.closed footer { display: none }" });
   const { top, initial } = await addComposer(page, "<input>");

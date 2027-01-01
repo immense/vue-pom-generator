@@ -54,16 +54,19 @@ export function placeToolbar(toolbar: Size, viewport: Size, margin: number, obst
     if (box.y >= insetY) return { left, top: box.y };
   }
 
-  // On a crowded page minimize the area occluded, preferring the bottom edge on ties.
+  // Minimize actual coverage first, then encroachment on the clearance around controls.
   let best = { left: right, top: bottom };
   let leastOverlap = Infinity;
+  let leastPaddedOverlap = Infinity;
   for (const top of [bottom, insetY]) {
     for (const left of [right, insetX]) {
       const box = { width: toolbar.width, height: toolbar.height, x: left, y: top };
       const score = obstacles.reduce((sum, rect) => sum + overlapArea(box, rect), 0);
-      if (score < leastOverlap) {
+      const paddedScore = padded.reduce((sum, rect) => sum + overlapArea(box, rect), 0);
+      if (score < leastOverlap || (score === leastOverlap && paddedScore < leastPaddedOverlap)) {
         best = { left, top };
         leastOverlap = score;
+        leastPaddedOverlap = paddedScore;
       }
     }
   }

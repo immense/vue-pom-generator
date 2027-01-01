@@ -30,6 +30,7 @@ interface AnnotationRecord extends FormattedAnnotation {
 const SETTINGS_STORAGE_KEY = "vpg-annotator-settings";
 const ANNOTATIONS_STORAGE_KEY = "vpg-annotator-annotations";
 const TOOLBAR_POSITION_STORAGE_KEY = "vpg-annotator-toolbar-position";
+const TOOLBAR_DRAGGING_CLASS = "vpg-annotator-toolbar--dragging";
 const RUNTIME_GUARD = "__VUE_POM_GENERATOR_ANNOTATOR_RUNTIME__";
 /**
  * Where an app registers a submit handler at runtime. Annotator options are serialized into the
@@ -298,6 +299,7 @@ class AnnotatorRuntime {
   private currentPanelEl: HTMLElement | null = null;
   private toastTimer: number | null = null;
   private toolbarPosition: ToolbarPosition | null = null;
+  private placementTimer?: number;
   private cancelToolbarMeasurement?: () => void;
   private submitting = false;
 
@@ -430,12 +432,11 @@ class AnnotatorRuntime {
     this.shieldEl.addEventListener("mousemove", (event) => this.onShieldMouseMove(event));
     this.shieldEl.addEventListener("click", (event) => this.onShieldClick(event));
     // Coalesce application updates. Ignore our own marker, panel and position changes.
-    let pending: number | undefined;
     const schedulePlacement = () => {
-      if (this.toolbarPosition || pending !== undefined) return;
-      pending = window.setTimeout(() => {
-        pending = undefined;
-        if (this.toolbarEl.isConnected && !this.toolbarPosition) this.applyToolbarPosition();
+      if (!this.canPlaceAutomatically || this.placementTimer !== undefined) return;
+      this.placementTimer = window.setTimeout(() => {
+        this.placementTimer = undefined;
+        if (this.toolbarEl.isConnected && this.canPlaceAutomatically) this.applyToolbarPosition();
       }, 100);
     };
     const mutations = new MutationObserver((records) => {
@@ -557,15 +558,26 @@ class AnnotatorRuntime {
     };
   }
 
-  private applyToolbarPosition() {
+  private get canPlaceAutomatically() {
+    return !this.toolbarPosition && !this.toolbarEl.classList.contains(TOOLBAR_DRAGGING_CLASS);
+  }
+
+  private cancelAutomaticPlacement() {
+    window.clearTimeout(this.placementTimer);
+    this.placementTimer = undefined;
     this.cancelToolbarMeasurement?.();
     this.cancelToolbarMeasurement = undefined;
+  }
+
+  private applyToolbarPosition() {
+    this.cancelAutomaticPlacement();
     if (this.toolbarPosition) {
       this.toolbarPosition = this.clampToolbarPosition(this.toolbarPosition);
       this.setToolbarPosition(this.toolbarPosition);
-      return;
     }
-    this.cancelToolbarMeasurement = measureToolbarPosition(this.toolbarEl, position => this.setToolbarPosition(position));
+    else if (this.canPlaceAutomatically) {
+      this.cancelToolbarMeasurement = measureToolbarPosition(this.toolbarEl, position => this.setToolbarPosition(position));
+    }
   }
 
   private setToolbarPosition(position: ToolbarPosition) {
@@ -584,12 +596,13 @@ class AnnotatorRuntime {
       event.preventDefault();
       event.stopPropagation();
 
+      this.cancelAutomaticPlacement();
       const rect = this.toolbarEl.getBoundingClientRect();
       const startX = event.clientX;
       const startY = event.clientY;
       const startLeft = rect.left;
       const startTop = rect.top;
-      this.toolbarEl.classList.add("vpg-annotator-toolbar--dragging");
+      this.toolbarEl.classList.add(TOOLBAR_DRAGGING_CLASS);
 
       const onPointerMove = (moveEvent: PointerEvent) => {
         this.toolbarPosition = {
@@ -600,11 +613,12 @@ class AnnotatorRuntime {
       };
 
       const onPointerUp = () => {
-        this.toolbarEl.classList.remove("vpg-annotator-toolbar--dragging");
+        this.toolbarEl.classList.remove(TOOLBAR_DRAGGING_CLASS);
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", onPointerUp);
         window.removeEventListener("pointercancel", onPointerUp);
-        this.saveToolbarPosition();
+        if (this.toolbarPosition) this.saveToolbarPosition();
+        else this.applyToolbarPosition();
       };
 
       window.addEventListener("pointermove", onPointerMove);
