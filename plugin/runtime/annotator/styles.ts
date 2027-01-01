@@ -1,4 +1,5 @@
 export const ANNOTATOR_ROOT_ATTR = "data-vpg-annotator-root";
+export const TOOLBAR_EDGE_OFFSET = 20;
 
 /** Set on `<html>` while selecting with source outlines enabled. */
 export const SOURCE_OUTLINES_CLASS = "vpg-annotator-source-outlines";
@@ -27,7 +28,6 @@ export const ANNOTATOR_STYLES = `
   --vpg-annotator-text-soft: #94a3b8;
   --vpg-annotator-shadow: 0 16px 40px rgba(15, 23, 42, 0.26);
   --vpg-annotator-radius: 0px;
-  --vpg-annotator-edge-offset: 20px;
   color: var(--vpg-annotator-text);
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -66,8 +66,8 @@ export const ANNOTATOR_STYLES = `
 
 .vpg-annotator-toolbar {
   position: fixed;
-  right: var(--vpg-annotator-edge-offset);
-  bottom: var(--vpg-annotator-edge-offset);
+  right: ${TOOLBAR_EDGE_OFFSET}px;
+  bottom: ${TOOLBAR_EDGE_OFFSET}px;
   z-index: 2147483647;
   display: flex;
   gap: 8px;

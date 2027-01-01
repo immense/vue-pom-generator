@@ -3,6 +3,7 @@ import { arrow, autoPlacement, autoUpdate, computePosition, offset, shift, type 
 import { AnnotationCommentEditor } from "./comment-editor";
 import { formatAnnotations, formatSingleAnnotationPreview, referenceText, targetIdentityMatches, type AnnotationReference, type FormattedAnnotation, type OutputDetail } from "./format";
 import { ANNOTATOR_ROOT_ATTR, ANNOTATOR_STYLES, SOURCE_OUTLINES_CLASS, sourceOutlineStyles } from "./styles";
+import { measureToolbarPosition } from "./toolbar-position";
 import { normalizeInlineText } from "./text-utils";
 import { resolveVueComponentInfo, type VueDetectorOptions } from "./vue-detector";
 
@@ -29,6 +30,7 @@ interface AnnotationRecord extends FormattedAnnotation {
 const SETTINGS_STORAGE_KEY = "vpg-annotator-settings";
 const ANNOTATIONS_STORAGE_KEY = "vpg-annotator-annotations";
 const TOOLBAR_POSITION_STORAGE_KEY = "vpg-annotator-toolbar-position";
+const TOOLBAR_DRAGGING_CLASS = "vpg-annotator-toolbar--dragging";
 const RUNTIME_GUARD = "__VUE_POM_GENERATOR_ANNOTATOR_RUNTIME__";
 /**
  * Where an app registers a submit handler at runtime. Annotator options are serialized into the
@@ -80,6 +82,7 @@ const TOOLBAR_ICON_MARKUP: Record<ToolbarIconName, string> = {
 
 
 function isInsideAnnotatorTree(node: EventTarget | null): boolean {
+  if (node instanceof Text) node = node.parentElement;
   return node instanceof Element && !!node.closest(`[${ANNOTATOR_ROOT_ATTR}]`);
 }
 
@@ -297,12 +300,15 @@ class AnnotatorRuntime {
   private currentPanelEl: HTMLElement | null = null;
   private toastTimer: number | null = null;
   private toolbarPosition: ToolbarPosition | null = null;
+  private placementTimer?: number;
+  private cancelToolbarMeasurement?: () => void;
   private submitting = false;
 
   constructor(options: AnnotatorClientOptions) {
     this.options = options;
     this.settings = this.loadSettings();
-    this.annotations = this.loadAnnotations();    this.toolbarPosition = this.loadToolbarPosition();
+    this.annotations = this.loadAnnotations();
+    this.toolbarPosition = this.loadToolbarPosition();
   }
 
   mount() {
@@ -426,7 +432,37 @@ class AnnotatorRuntime {
   private attachGlobalListeners() {
     this.shieldEl.addEventListener("mousemove", (event) => this.onShieldMouseMove(event));
     this.shieldEl.addEventListener("click", (event) => this.onShieldClick(event));
-    window.addEventListener("scroll", () => this.renderMarkers(), true);
+    // Coalesce application updates. Ignore our own marker, panel and position changes.
+    const schedulePlacement = () => {
+      if (!this.canPlaceAutomatically || this.placementTimer !== undefined) return;
+      this.placementTimer = window.setTimeout(() => {
+        this.placementTimer = undefined;
+        if (this.toolbarEl.isConnected && this.canPlaceAutomatically) this.applyToolbarPosition();
+      }, 100);
+    };
+    const mutations = new MutationObserver((records) => {
+      if (!this.toolbarEl.isConnected) {
+        mutations.disconnect();
+        return;
+      }
+      if (this.canPlaceAutomatically && records.some(record => !isInsideAnnotatorTree(record.target))) schedulePlacement();
+    });
+    mutations.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    const onLayoutChange = (event: Event) => {
+      if (!isInsideAnnotatorTree(event.target)) schedulePlacement();
+    };
+    for (const event of ["load", "animationend", "transitionend", "input", "change", "focusin", "focusout"]) {
+      document.addEventListener(event, onLayoutChange, true);
+    }
+    window.addEventListener("scroll", () => {
+      this.renderMarkers();
+      schedulePlacement();
+    }, true);
     window.addEventListener("resize", () => {
       this.renderMarkers();
       this.applyToolbarPosition();
@@ -527,19 +563,31 @@ class AnnotatorRuntime {
     };
   }
 
-  private applyToolbarPosition() {
-    if (!this.toolbarPosition) {
-      this.toolbarEl.style.left = "";
-      this.toolbarEl.style.top = "";
-      this.toolbarEl.style.right = "";
-      this.toolbarEl.style.bottom = "";
-      return;
-    }
+  private get canPlaceAutomatically() {
+    return !this.toolbarPosition && !this.toolbarEl.classList.contains(TOOLBAR_DRAGGING_CLASS);
+  }
 
-    const position = this.clampToolbarPosition(this.toolbarPosition);
-    this.toolbarPosition = position;
-    this.toolbarEl.style.left = toCssPixels(position.left);
-    this.toolbarEl.style.top = toCssPixels(position.top);
+  private cancelAutomaticPlacement() {
+    window.clearTimeout(this.placementTimer);
+    this.placementTimer = undefined;
+    this.cancelToolbarMeasurement?.();
+    this.cancelToolbarMeasurement = undefined;
+  }
+
+  private applyToolbarPosition() {
+    this.cancelAutomaticPlacement();
+    if (this.toolbarPosition) {
+      this.toolbarPosition = this.clampToolbarPosition(this.toolbarPosition);
+      this.setToolbarPosition(this.toolbarPosition);
+    }
+    else if (this.canPlaceAutomatically) {
+      this.cancelToolbarMeasurement = measureToolbarPosition(this.toolbarEl, position => this.setToolbarPosition(position));
+    }
+  }
+
+  private setToolbarPosition(position: ToolbarPosition) {
+    this.toolbarEl.style.left = `${position.left}px`;
+    this.toolbarEl.style.top = `${position.top}px`;
     this.toolbarEl.style.right = "auto";
     this.toolbarEl.style.bottom = "auto";
   }
@@ -553,12 +601,13 @@ class AnnotatorRuntime {
       event.preventDefault();
       event.stopPropagation();
 
+      this.cancelAutomaticPlacement();
       const rect = this.toolbarEl.getBoundingClientRect();
       const startX = event.clientX;
       const startY = event.clientY;
       const startLeft = rect.left;
       const startTop = rect.top;
-      this.toolbarEl.classList.add("vpg-annotator-toolbar--dragging");
+      this.toolbarEl.classList.add(TOOLBAR_DRAGGING_CLASS);
 
       const onPointerMove = (moveEvent: PointerEvent) => {
         this.toolbarPosition = {
@@ -569,11 +618,12 @@ class AnnotatorRuntime {
       };
 
       const onPointerUp = () => {
-        this.toolbarEl.classList.remove("vpg-annotator-toolbar--dragging");
+        this.toolbarEl.classList.remove(TOOLBAR_DRAGGING_CLASS);
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", onPointerUp);
         window.removeEventListener("pointercancel", onPointerUp);
-        this.saveToolbarPosition();
+        if (this.toolbarPosition) this.saveToolbarPosition();
+        else this.applyToolbarPosition();
       };
 
       window.addEventListener("pointermove", onPointerMove);
@@ -933,6 +983,14 @@ class AnnotatorRuntime {
       checkboxField("Show component labels", "showComponentTree"),
       checkboxField("Outline source elements", "showSourceOutlines"),
     );
+    if (this.toolbarPosition) {
+      body.append(createButton("Use automatic position", () => {
+        this.toolbarPosition = null;
+        this.saveToolbarPosition();
+        this.closePanel();
+        this.applyToolbarPosition();
+      }));
+    }
     this.showPanel(panel, () => this.attachFloating(this.settingsButton!, panel, arrowEl, "top-start", ["top-start", "left-start", "top-end", "left-end"]));
   }
 
@@ -1083,5 +1141,6 @@ export function mountAnnotatorClient(options: AnnotatorClientOptions) {
 // Test-only values and pure helpers (no DOM access).
 export const __internal = {
   annotationsStorageKey: ANNOTATIONS_STORAGE_KEY,
+  toolbarPositionStorageKey: TOOLBAR_POSITION_STORAGE_KEY,
   placementPrimarySide,
 };
