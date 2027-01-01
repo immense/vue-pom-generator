@@ -1,14 +1,13 @@
 import type { CalloutTargetBox } from "../../../class-generation/callout";
 import { expandRect, overlapArea, OVERLAY_AVOID_PADDING, OVERLAY_AVOID_SELECTOR } from "../../../class-generation/overlay-geometry";
-import { ANNOTATOR_ROOT_ATTR } from "./styles";
+import { ANNOTATOR_ROOT_ATTR, TOOLBAR_EDGE_OFFSET } from "./styles";
 
 type Size = Pick<CalloutTargetBox, "width" | "height">;
 
 export function measureToolbarPosition(toolbar: HTMLElement, apply: (position: ReturnType<typeof placeToolbar>) => void) {
   const position = (obstacles: CalloutTargetBox[]) => {
     if (!toolbar.isConnected) return;
-    const margin = Number.parseFloat(getComputedStyle(toolbar).getPropertyValue("--vpg-annotator-edge-offset"));
-    apply(placeToolbar(toolbar.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }, margin, obstacles));
+    apply(placeToolbar(toolbar.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }, TOOLBAR_EDGE_OFFSET, obstacles));
   };
   const controls = Array.from(document.querySelectorAll(OVERLAY_AVOID_SELECTOR))
     .filter(element => !element.closest(`[${ANNOTATOR_ROOT_ATTR}]`) && element.getClientRects().length > 0);
@@ -40,7 +39,7 @@ export function measureToolbarPosition(toolbar: HTMLElement, apply: (position: R
 /** Sweep upward on each edge, then in the middle. Each obstruction is passed at most once per column. */
 export function placeToolbar(toolbar: Size, viewport: Size, margin: number, obstacles: CalloutTargetBox[]) {
   if (!Number.isFinite(margin) || margin < 0) {
-    throw new Error("[vue-pom-generator] --vpg-annotator-edge-offset must be a finite, non-negative pixel value.");
+    throw new RangeError("[vue-pom-generator] Toolbar margin must be a finite, non-negative pixel value.");
   }
   const insetX = Math.min(margin, Math.max(0, (viewport.width - toolbar.width) / 2));
   const insetY = Math.min(margin, Math.max(0, (viewport.height - toolbar.height) / 2));

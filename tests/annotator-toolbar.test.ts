@@ -11,7 +11,7 @@ describe("automatic toolbar placement", () => {
   });
 
   it.each([Number.NaN, Infinity, -1])("rejects an invalid toolbar margin of %s", (margin) => {
-    expect(() => placeToolbar(toolbar, viewport, margin, [])).toThrow("--vpg-annotator-edge-offset");
+    expect(() => placeToolbar(toolbar, viewport, margin, [])).toThrow("Toolbar margin");
   });
 
   it("finds a gap along the right edge even if both bottom corners and the header are occupied", () => {
